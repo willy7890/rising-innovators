@@ -70,7 +70,7 @@ export function DashboardShell({ children, title, action, flush }: { children: R
   const visibleAdmin = adminItems.filter((i) => canSee(i, roles));
 
   const NavLinks = ({ rail = false }: { rail?: boolean } = {}) => (
-    <nav className={`space-y-1 ${rail ? "p-2" : "p-3"}`}>
+    <nav className={`font-ui space-y-1 ${rail ? "p-2" : "p-3"}`}>
       {!rail && <p className="px-3 pt-2 pb-1 text-xs font-semibold text-muted uppercase tracking-wider">Workspace</p>}
       {visibleNav.map((item) => {
         const active = pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(item.href));

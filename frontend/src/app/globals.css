@@ -3,8 +3,8 @@
 @tailwind utilities;
 
 :root {
-  --font-inter: "Inter";
-  --font-jakarta: "Plus Jakarta Sans";
+  /* --font-jakarta / --font-inter are provided by next/font/google in
+     src/app/layout.tsx (self-hosted, with system fallbacks). */
   --primary: #108A00;
   --primary-dark: #0B6E00;
   --bg: #F7F8F7;
@@ -33,7 +33,14 @@ html, body {
 img, video { max-width: 100%; }
 
 body {
-  @apply bg-bg text-ink antialiased;
+  @apply font-sans bg-bg text-ink antialiased;
+}
+
+@layer base {
+  /* Typographic hierarchy (utilities in components still override these). */
+  h1 { @apply font-display text-3xl font-bold tracking-tight; }
+  h2 { @apply font-display text-xl font-semibold tracking-tight; }
+  h3 { @apply font-display text-base font-semibold tracking-tight; }
 }
 
 @layer components {
@@ -50,10 +57,10 @@ body {
     @apply btn bg-danger text-white hover:bg-red-700;
   }
   .input {
-    @apply w-full rounded-lg border border-border bg-surface px-3 py-2.5 text-sm text-ink placeholder:text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20;
+    @apply font-ui w-full rounded-lg border border-border bg-surface px-3 py-2.5 text-sm text-ink placeholder:text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20;
   }
   .label {
-    @apply block text-sm font-medium text-ink mb-1.5;
+    @apply font-ui block text-sm font-medium text-ink mb-1.5;
   }
   .card {
     @apply bg-surface border border-border rounded-xl shadow-card;
@@ -62,14 +69,14 @@ body {
     @apply card p-6;
   }
   .badge {
-    @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium;
+    @apply font-ui inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium;
   }
   .badge-green { @apply badge bg-green-50 text-green-700; }
   .badge-yellow { @apply badge bg-yellow-50 text-yellow-700; }
   .badge-red { @apply badge bg-red-50 text-red-700; }
   .badge-gray { @apply badge bg-gray-100 text-gray-700; }
   .table-wrap { @apply overflow-x-auto border border-border rounded-xl bg-surface; }
-  .table { @apply min-w-full text-sm; }
+  .table { @apply font-ui min-w-full text-sm tabular-nums; }
   .table th { @apply px-4 py-3 text-left font-medium text-muted border-b border-border bg-black/5 dark:bg-white/5; }
   .table td { @apply px-4 py-3 border-b border-border align-top; }
 }
