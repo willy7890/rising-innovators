@@ -17,7 +17,10 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     ALGORITHM: str = "HS256"
 
-    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000,https://rising-innovators.vercel.app"
+    # Vercel preview deployments for this project (e.g.
+    # https://rising-innovators-git-<branch>-<team>.vercel.app). Set to "" to disable.
+    CORS_ORIGIN_REGEX: str = r"https://rising-innovators.*\.vercel\.app"
 
     STORAGE_BACKEND: str = "local"  # local or s3
     LOCAL_STORAGE_PATH: str = "./uploads"
@@ -51,7 +54,18 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins_list(self) -> List[str]:
-        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+        # Normalize (browsers send Origin without a trailing slash) and always
+        # include FRONTEND_URL, so setting that one env var in production is enough.
+        origins = [o.strip().rstrip("/") for o in self.CORS_ORIGINS.split(",") if o.strip()]
+        frontend = (self.FRONTEND_URL or "").strip().rstrip("/")
+        if frontend and frontend not in origins:
+            origins.append(frontend)
+        return origins
+
+    @property
+    def cors_origin_regex(self):
+        regex = (self.CORS_ORIGIN_REGEX or "").strip()
+        return regex or None
 
     @property
     def uploads_dir(self) -> str:
