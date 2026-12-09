@@ -48,6 +48,9 @@ class UserOut(BaseModel):
 
 class UserAdminUpdate(BaseModel):
     full_name: Optional[str] = None
+    email: Optional[str] = None
+    phone_number: Optional[str] = None
+    department: Optional[str] = None
     is_active: Optional[bool] = None
     is_approved: Optional[bool] = None
     is_verified: Optional[bool] = None

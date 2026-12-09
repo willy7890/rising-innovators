@@ -17,7 +17,8 @@ class Assignment(Base, TimestampMixin, SoftDeleteMixin):
     due_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     max_score: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
     priority: Mapped[str] = mapped_column(String(20), default="medium")  # low, medium, high
-    status: Mapped[str] = mapped_column(String(20), default="published")  # draft, published, archived
+    status: Mapped[str] = mapped_column(String(20), default="published")  # draft, published, closed, archived
+    category: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     target_type: Mapped[str] = mapped_column(String(20), default="all")  # all, group, user
     target_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     created_by: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)
@@ -25,6 +26,31 @@ class Assignment(Base, TimestampMixin, SoftDeleteMixin):
     submissions: Mapped[list["Submission"]] = relationship("Submission", back_populates="assignment", cascade="all, delete-orphan")
     criteria: Mapped[list["ReviewCriteria"]] = relationship("ReviewCriteria", back_populates="assignment", cascade="all, delete-orphan")
     targets: Mapped[list["AssignmentTarget"]] = relationship("AssignmentTarget", back_populates="assignment", cascade="all, delete-orphan")
+    edit_history: Mapped[list["AssignmentEditHistory"]] = relationship(
+        "AssignmentEditHistory", back_populates="assignment", cascade="all, delete-orphan",
+        order_by="AssignmentEditHistory.created_at",
+    )
+
+
+class AssignmentEditHistory(Base, TimestampMixin):
+    """Who changed a (possibly published) assignment, when, and what fields changed.
+
+    Append-only audit trail for admin edits/status changes. Written in the
+    same transaction as the change itself; never edited afterwards.
+    """
+
+    __tablename__ = "assignment_edit_history"
+    __table_args__ = (Index("ix_assignment_edit_history_assignment", "assignment_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    assignment_id: Mapped[str] = mapped_column(String(36), ForeignKey("assignments.id", ondelete="CASCADE"), nullable=False)
+    actor_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+    action: Mapped[str] = mapped_column(String(50), nullable=False)  # created, updated, status_changed, archived, restored, deleted
+    changed_fields: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON {field: [old, new]}
+    summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    assignment: Mapped["Assignment"] = relationship("Assignment", back_populates="edit_history")
+    actor: Mapped[Optional["User"]] = relationship("User", foreign_keys=[actor_id])
 
 
 class AssignmentTarget(Base, TimestampMixin):

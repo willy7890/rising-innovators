@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List
 from datetime import datetime
 
@@ -69,10 +69,31 @@ class CriteriaCreate(BaseModel):
     weight: float = 1.0
 
 
+ASSIGNMENT_STATUSES = {"draft", "published", "closed", "archived"}
+ASSIGNMENT_PRIORITIES = {"low", "medium", "high"}
+ASSIGNMENT_TARGET_TYPES = {"all", "group", "user"}
+
+
+def _validate_assignment_enums(values: dict) -> dict:
+    if values.get("status") is not None and values["status"] not in ASSIGNMENT_STATUSES:
+        raise ValueError(f"status must be one of {sorted(ASSIGNMENT_STATUSES)}")
+    if values.get("priority") is not None and values["priority"] not in ASSIGNMENT_PRIORITIES:
+        raise ValueError(f"priority must be one of {sorted(ASSIGNMENT_PRIORITIES)}")
+    if values.get("target_type") is not None and values["target_type"] not in ASSIGNMENT_TARGET_TYPES:
+        raise ValueError(f"target_type must be one of {sorted(ASSIGNMENT_TARGET_TYPES)}")
+    if values.get("max_score") is not None and values["max_score"] <= 0:
+        raise ValueError("max_score must be greater than 0")
+    if isinstance(values.get("title"), str) and not values["title"].strip():
+        raise ValueError("title must not be empty")
+    return values
+
+
 class AssignmentCreate(BaseModel):
     title: str
     description: Optional[str] = None
     instructions: Optional[str] = None
+    category: Optional[str] = None
+    attachment_url: Optional[str] = None
     due_date: Optional[datetime] = None
     max_score: int = 100
     priority: str = "medium"
@@ -81,23 +102,90 @@ class AssignmentCreate(BaseModel):
     target_id: Optional[str] = None
     criteria: List[CriteriaCreate] = []
 
+    @field_validator("title", "status", "priority", "target_type", "max_score", mode="after")
+    @classmethod
+    def _check(cls, v, info):
+        return _validate_assignment_enums({info.field_name: v})[info.field_name]
+
+
+class AssignmentUpdate(BaseModel):
+    """Partial update for an existing (possibly published) assignment.
+
+    Only assignment fields are updatable here — submissions, their files,
+    reviews/feedback and review criteria are intentionally NOT touched, so
+    editing a published assignment can never delete student work or grades.
+    """
+
+    title: Optional[str] = None
+    description: Optional[str] = None
+    instructions: Optional[str] = None
+    category: Optional[str] = None
+    attachment_url: Optional[str] = None
+    due_date: Optional[datetime] = None
+    max_score: Optional[int] = None
+    priority: Optional[str] = None
+    status: Optional[str] = None
+    target_type: Optional[str] = None
+    target_id: Optional[str] = None
+    # Set by the admin UI after warning about already-submitted work.
+    acknowledge_impact: bool = False
+
+    @field_validator("title", "status", "priority", "target_type", "max_score", mode="after")
+    @classmethod
+    def _check(cls, v, info):
+        if v is None:
+            return v
+        return _validate_assignment_enums({info.field_name: v})[info.field_name]
+
+
+class PermanentDeleteRequest(BaseModel):
+    confirm_title: str
+
 
 class AssignmentOut(BaseModel):
     id: str
     title: str
     description: Optional[str] = None
     instructions: Optional[str] = None
+    category: Optional[str] = None
     attachment_url: Optional[str] = None
     due_date: Optional[datetime] = None
     max_score: int
     priority: str
     status: str
     target_type: str
+    target_id: Optional[str] = None
     created_by: str
     created_at: datetime
+    updated_at: Optional[datetime] = None
+    # Populated by admin listing/impact endpoints; 0 for plain member reads.
+    submission_count: int = 0
+    # Files attached to submissions of this assignment.
+    attachment_count: int = 0
+    # Reviews/feedback recorded against this assignment's submissions.
+    review_count: int = 0
 
     class Config:
         from_attributes = True
+
+
+class AssignmentListOut(BaseModel):
+    items: List[AssignmentOut]
+    total: int
+    page: int
+    page_size: int
+    counts_by_status: dict
+
+
+class AssignmentHistoryOut(BaseModel):
+    id: str
+    assignment_id: str
+    actor_id: Optional[str] = None
+    actor_name: Optional[str] = None
+    action: str
+    changed_fields: Optional[str] = None
+    summary: Optional[str] = None
+    created_at: datetime
 
 
 class SubmissionCreate(BaseModel):

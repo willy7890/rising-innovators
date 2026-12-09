@@ -25,6 +25,17 @@ def stats(db: Session = Depends(get_db), current_user: User = Depends(require_ro
     public_projects = db.query(func.count(Project.id)).filter(Project.is_deleted == False, Project.visibility == "public").scalar()  # noqa: E712
     total_sessions = db.query(func.count(AttendanceSession.id)).filter(AttendanceSession.is_deleted == False).scalar()  # noqa: E712
     total_assignments = db.query(func.count(Assignment.id)).filter(Assignment.is_deleted == False).scalar()  # noqa: E712
+    inactive_members = db.query(func.count(User.id)).filter(User.is_deleted == False, User.is_active == False).scalar()  # noqa: E712
+    assignment_status_counts = {s: 0 for s in ("draft", "published", "closed", "archived")}
+    for st, n in (
+        db.query(Assignment.status, func.count(Assignment.id))
+        .filter((Assignment.is_deleted == False) | (Assignment.status == "archived"))  # noqa: E712
+        .group_by(Assignment.status)
+        .all()
+    ):
+        if st in assignment_status_counts:
+            assignment_status_counts[st] = n
+    total_submissions = db.query(func.count(Submission.id)).scalar()
     pending_submissions = db.query(func.count(Submission.id)).filter(Submission.status.in_(["submitted", "under_review"])).scalar()
     total_questions = db.query(func.count(Question.id)).filter(Question.is_deleted == False).scalar()  # noqa: E712
     total_discussions = db.query(func.count(Discussion.id)).filter(Discussion.is_deleted == False).scalar()  # noqa: E712
@@ -33,12 +44,20 @@ def stats(db: Session = Depends(get_db), current_user: User = Depends(require_ro
     recent_logs = db.query(AuditLog).order_by(AuditLog.created_at.desc()).limit(8).all()
     return {
         "total_members": total_members,
+        "total_users": total_members,
         "active_members": active_members,
+        "inactive_members": inactive_members,
         "pending_members": pending_members,
         "total_projects": total_projects,
         "public_projects": public_projects,
         "total_sessions": total_sessions,
         "total_assignments": total_assignments,
+        "assignments_published": assignment_status_counts["published"],
+        "assignments_draft": assignment_status_counts["draft"],
+        "assignments_closed": assignment_status_counts["closed"],
+        "assignments_archived": assignment_status_counts["archived"],
+        "assignment_counts_by_status": assignment_status_counts,
+        "total_submissions": total_submissions,
         "pending_submissions": pending_submissions,
         "total_questions": total_questions,
         "total_discussions": total_discussions,

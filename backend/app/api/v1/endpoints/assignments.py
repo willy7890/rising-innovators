@@ -1,3 +1,4 @@
+import json
 import os
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -12,6 +13,7 @@ from app.core.database import get_db
 from app.core.deps import get_current_active_user, require_roles
 from app.models.learning import (
     Assignment,
+    AssignmentEditHistory,
     ReviewCriteria,
     ReviewScore,
     Submission,
@@ -22,8 +24,12 @@ from app.models.learning import (
 from app.models.user import Role, User, UserRole
 from app.schemas.entities import (
     AssignmentCreate,
+    AssignmentHistoryOut,
+    AssignmentListOut,
     AssignmentOut,
+    AssignmentUpdate,
     MySubmissionItem,
+    PermanentDeleteRequest,
     ReviewCreate,
     SubmissionCenterItem,
     SubmissionCenterOut,
@@ -74,8 +80,131 @@ def _normalize_status(status: str) -> str:
     return STATUS_ALIASES.get(status, status)
 
 
-def _assignment_out(a: Assignment) -> AssignmentOut:
-    return AssignmentOut.model_validate(a)
+ASSIGNMENT_STATUSES = {"draft", "published", "closed", "archived"}
+ASSIGNMENT_MANAGERS = ("ADMIN", "COORDINATOR", "SUPER_ADMIN")
+# Fields whose change can affect students who already submitted work.
+MATERIAL_ASSIGNMENT_FIELDS = {
+    "title", "description", "instructions", "category", "attachment_url",
+    "due_date", "max_score", "target_type", "target_id",
+}
+
+
+def _assignment_counts(db: Session, assignment_ids: List[str]) -> dict:
+    counts = {aid: {"submission_count": 0, "attachment_count": 0, "review_count": 0} for aid in assignment_ids}
+    if not assignment_ids:
+        return counts
+    for aid, n in db.query(Submission.assignment_id, func.count(Submission.id)).filter(
+        Submission.assignment_id.in_(assignment_ids)
+    ).group_by(Submission.assignment_id).all():
+        counts[aid]["submission_count"] = n
+    for aid, n in db.query(Submission.assignment_id, func.count(SubmissionFile.id)).join(
+        Submission, Submission.id == SubmissionFile.submission_id
+    ).filter(Submission.assignment_id.in_(assignment_ids)).group_by(Submission.assignment_id).all():
+        counts[aid]["attachment_count"] = n
+    for aid, n in db.query(Submission.assignment_id, func.count(SubmissionReview.id)).join(
+        Submission, Submission.id == SubmissionReview.submission_id
+    ).filter(Submission.assignment_id.in_(assignment_ids)).group_by(Submission.assignment_id).all():
+        counts[aid]["review_count"] = n
+    return counts
+
+
+def _assignment_out(a: Assignment, counts: Optional[dict] = None) -> AssignmentOut:
+    out = AssignmentOut.model_validate(a)
+    if counts:
+        out.submission_count = counts.get("submission_count", 0)
+        out.attachment_count = counts.get("attachment_count", 0)
+        out.review_count = counts.get("review_count", 0)
+    return out
+
+
+def _serialize_value(v):
+    if isinstance(v, datetime):
+        return v.isoformat()
+    return v
+
+
+def _record_history(db: Session, a: Assignment, actor: User, action: str, changed: Optional[dict] = None, summary: Optional[str] = None) -> None:
+    db.add(AssignmentEditHistory(
+        assignment_id=a.id,
+        actor_id=actor.id,
+        action=action,
+        changed_fields=json.dumps(changed, default=str) if changed else None,
+        summary=summary,
+    ))
+
+
+def _submitted_count(db: Session, assignment_id: str) -> int:
+    return db.query(func.count(Submission.id)).filter(
+        Submission.assignment_id == assignment_id, Submission.status != "draft"
+    ).scalar() or 0
+
+
+def _apply_assignment_update(db: Session, a: Assignment, data: dict, actor: User) -> dict:
+    """Apply assignment-field changes only.
+
+    Submissions, submission files, reviews/feedback, review scores and
+    review criteria are never touched here, so editing a published
+    assignment cannot delete or alter student work or grades.
+    Returns the changed-fields dict {field: [old, new]}.
+    """
+    acknowledge = bool(data.pop("acknowledge_impact", False))
+    changed: dict = {}
+    raw_values: dict = {}
+    for field, new_val in data.items():
+        old_val = getattr(a, field)
+        if old_val != new_val:
+            changed[field] = [_serialize_value(old_val), _serialize_value(new_val)]
+            raw_values[field] = new_val
+
+    if not changed:
+        return changed
+
+    submitted = _submitted_count(db, a.id)
+    leaves_published = (
+        "status" in changed and changed["status"][0] == "published" and changed["status"][1] != "published"
+    )
+    material = any(f in MATERIAL_ASSIGNMENT_FIELDS for f in changed) or leaves_published
+    if material and submitted and not acknowledge:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"This assignment already has {submitted} submitted submission(s). "
+                "The change may affect students who have already submitted. "
+                "Review the impact and confirm to proceed."
+            ),
+        )
+
+    for field, new_val in raw_values.items():
+        setattr(a, field, new_val)
+
+    action = "status_changed" if set(changed) == {"status"} else "updated"
+    summary = "Changed fields: " + ", ".join(sorted(changed))
+    _record_history(db, a, actor, action, changed, summary)
+    audit(db, actor_id=actor.id, action=f"assignment.{action}", resource_type="assignment", resource_id=a.id, details=summary)
+
+    if material and submitted:
+        recipient_ids = [
+            row[0] for row in db.query(Submission.user_id).filter(
+                Submission.assignment_id == a.id, Submission.status != "draft"
+            ).distinct().all()
+        ]
+        for uid in recipient_ids:
+            if uid != actor.id:
+                create_notification(
+                    db, user_id=uid, type="assignment",
+                    title="Assignment updated",
+                    message=f"The assignment “{a.title}” was updated by an administrator ({summary}). Please check the latest instructions.",
+                    link=f"/dashboard/assignments/{a.id}", actor_id=actor.id,
+                )
+    return changed
+
+
+def _get_assignment_any(db: Session, assignment_id: str) -> Assignment:
+    """Fetch including legacy soft-deleted (pre-archive-redesign) rows."""
+    a = db.query(Assignment).filter(Assignment.id == assignment_id).first()
+    if not a:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+    return a
 
 
 def _file_out(f: SubmissionFile) -> SubmissionFileOut:
@@ -269,6 +398,7 @@ def create_assignment(payload: AssignmentCreate, db: Session = Depends(get_db), 
     db.flush()
     for c in payload.criteria:
         db.add(ReviewCriteria(assignment_id=a.id, **c.model_dump()))
+    _record_history(db, a, current_user, "created", summary=f"Assignment created with status {a.status}")
     audit(db, actor_id=current_user.id, action="assignment.created", resource_type="assignment", resource_id=a.id)
     db.commit()
     db.refresh(a)
@@ -286,11 +416,28 @@ def create_assignment(payload: AssignmentCreate, db: Session = Depends(get_db), 
 
 
 @router.get("/", response_model=List[AssignmentOut])
-def list_assignments(db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
-    q = db.query(Assignment).filter(Assignment.is_deleted == False).order_by(Assignment.created_at.desc())  # noqa: E712
-    if not any(r in current_user.role_names() for r in ["SUPER_ADMIN", "ADMIN", "COORDINATOR", "REVIEWER"]):
-        q = q.filter(Assignment.status == "published")
-    return [_assignment_out(a) for a in q.all()]
+def list_assignments(
+    q: Optional[str] = None,
+    category: Optional[str] = None,
+    status: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    query = db.query(Assignment).filter(Assignment.is_deleted == False).order_by(Assignment.created_at.desc())  # noqa: E712
+    is_staff = any(r in current_user.role_names() for r in ["SUPER_ADMIN", "ADMIN", "COORDINATOR", "REVIEWER"])
+    if not is_staff:
+        # Members only ever see published assignments (never draft/closed/archived).
+        query = query.filter(Assignment.status == "published")
+    elif status:
+        if status not in ASSIGNMENT_STATUSES:
+            raise HTTPException(status_code=400, detail=f"Unknown assignment status: {status}")
+        query = query.filter(Assignment.status == status)
+    if category:
+        query = query.filter(Assignment.category == category)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(or_(Assignment.title.ilike(like), Assignment.description.ilike(like)))
+    return [_assignment_out(a) for a in query.all()]
 
 
 # ---------------------------------------------------------------- submission routes
@@ -578,38 +725,201 @@ def review_submission(
 
 
 # ---------------------------------------------------------------- assignment-specific
+# Admin management routes declared before /{assignment_id} so literals win.
+
+@router.get("/admin/list", response_model=AssignmentListOut)
+def admin_list_assignments(
+    status: Optional[str] = None,
+    q: Optional[str] = None,
+    category: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 20,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*ASSIGNMENT_MANAGERS)),
+):
+    """Admin listing with status/search filters, pagination and per-assignment counts.
+
+    Legacy rows archived before this redesign carry is_deleted=True with
+    status='archived'; they are included under the Archived filter/counts.
+    """
+    page = max(1, page)
+    page_size = min(max(1, page_size), 100)
+    visible = or_(Assignment.is_deleted == False, Assignment.status == "archived")  # noqa: E712
+
+    counts_by_status = {s: 0 for s in ASSIGNMENT_STATUSES}
+    for st, n in db.query(Assignment.status, func.count(Assignment.id)).filter(visible).group_by(Assignment.status).all():
+        if st in counts_by_status:
+            counts_by_status[st] = n
+
+    query = db.query(Assignment).filter(visible)
+    if status:
+        if status not in ASSIGNMENT_STATUSES:
+            raise HTTPException(status_code=400, detail=f"Unknown assignment status: {status}")
+        query = query.filter(Assignment.status == status)
+    else:
+        query = query.filter(Assignment.is_deleted == False)  # noqa: E712
+    if category:
+        query = query.filter(Assignment.category == category)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(or_(Assignment.title.ilike(like), Assignment.description.ilike(like), Assignment.category.ilike(like)))
+
+    total = query.with_entities(func.count(Assignment.id)).scalar() or 0
+    rows = query.order_by(Assignment.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    counts = _assignment_counts(db, [a.id for a in rows])
+    return AssignmentListOut(
+        items=[_assignment_out(a, counts.get(a.id)) for a in rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+        counts_by_status=counts_by_status,
+    )
+
 
 @router.get("/{assignment_id}", response_model=AssignmentOut)
 def get_assignment(assignment_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
-    a = db.query(Assignment).filter(Assignment.id == assignment_id, Assignment.is_deleted == False).first()  # noqa: E712
+    a = db.query(Assignment).filter(Assignment.id == assignment_id).first()
     if not a:
         raise HTTPException(status_code=404, detail="Assignment not found")
-    if a.status != "published" and not any(r in current_user.role_names() for r in ["SUPER_ADMIN", "ADMIN", "COORDINATOR", "REVIEWER"]):
+    is_staff = any(r in current_user.role_names() for r in ["SUPER_ADMIN", "ADMIN", "COORDINATOR", "REVIEWER"])
+    if a.is_deleted and not is_staff:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+    if a.status != "published" and not is_staff:
         raise HTTPException(status_code=403, detail="Not allowed to view this assignment")
     return _assignment_out(a)
 
 
+@router.get("/{assignment_id}/impact")
+def assignment_impact(
+    assignment_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*ASSIGNMENT_MANAGERS)),
+):
+    """Counts shown in admin confirm dialogs before edit/archive/delete."""
+    a = _get_assignment_any(db, assignment_id)
+    counts = _assignment_counts(db, [a.id])[a.id]
+    return {
+        "assignment_id": a.id,
+        "title": a.title,
+        "status": a.status,
+        "is_deleted": a.is_deleted,
+        "created_at": a.created_at,
+        **counts,
+        "can_permanent_delete": counts["submission_count"] == 0,
+        "reason": (
+            "Permanent deletion is available: this assignment has no submissions."
+            if counts["submission_count"] == 0
+            else "Permanent deletion is blocked: submissions exist. Archive instead to preserve submissions, grades and feedback."
+        ),
+    }
+
+
+@router.get("/{assignment_id}/history", response_model=List[AssignmentHistoryOut])
+def assignment_history(
+    assignment_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*ASSIGNMENT_MANAGERS)),
+):
+    a = _get_assignment_any(db, assignment_id)
+    rows = (
+        db.query(AssignmentEditHistory)
+        .filter(AssignmentEditHistory.assignment_id == a.id)
+        .order_by(AssignmentEditHistory.created_at.desc())
+        .all()
+    )
+    return [
+        AssignmentHistoryOut(
+            id=h.id, assignment_id=h.assignment_id, actor_id=h.actor_id,
+            actor_name=h.actor.full_name if h.actor else None,
+            action=h.action, changed_fields=h.changed_fields, summary=h.summary,
+            created_at=h.created_at,
+        )
+        for h in rows
+    ]
+
+
 @router.patch("/{assignment_id}", response_model=AssignmentOut)
-def update_assignment(assignment_id: str, payload: AssignmentCreate, db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "COORDINATOR", "SUPER_ADMIN"))):
-    a = db.query(Assignment).filter(Assignment.id == assignment_id).first()
-    if not a:
-        raise HTTPException(status_code=404, detail="Assignment not found")
-    for k, v in payload.model_dump(exclude={"criteria"}).items():
-        setattr(a, k, v)
-    audit(db, actor_id=current_user.id, action="assignment.updated", resource_type="assignment", resource_id=a.id)
+def update_assignment(assignment_id: str, payload: AssignmentUpdate, db: Session = Depends(get_db), current_user: User = Depends(require_roles(*ASSIGNMENT_MANAGERS))):
+    a = _get_assignment_any(db, assignment_id)
+    data = payload.model_dump(exclude_unset=True)
+    data["acknowledge_impact"] = payload.acknowledge_impact
+    _apply_assignment_update(db, a, data, current_user)
     db.commit()
     db.refresh(a)
-    return _assignment_out(a)
+    counts = _assignment_counts(db, [a.id]).get(a.id)
+    return _assignment_out(a, counts)
+
+
+@router.post("/{assignment_id}/status", response_model=AssignmentOut)
+def set_assignment_status(assignment_id: str, payload: AssignmentUpdate, db: Session = Depends(get_db), current_user: User = Depends(require_roles(*ASSIGNMENT_MANAGERS))):
+    if not payload.status:
+        raise HTTPException(status_code=400, detail="status is required")
+    a = _get_assignment_any(db, assignment_id)
+    _apply_assignment_update(db, a, {"status": payload.status, "acknowledge_impact": payload.acknowledge_impact}, current_user)
+    db.commit()
+    db.refresh(a)
+    counts = _assignment_counts(db, [a.id]).get(a.id)
+    return _assignment_out(a, counts)
+
+
+@router.post("/{assignment_id}/archive", response_model=AssignmentOut)
+def archive_assignment(assignment_id: str, db: Session = Depends(get_db), current_user: User = Depends(require_roles(*ASSIGNMENT_MANAGERS))):
+    """Archive: hidden from member listings, fully recoverable, submissions preserved."""
+    a = _get_assignment_any(db, assignment_id)
+    a.is_deleted = False  # normalize legacy soft-deleted rows to status-based archiving
+    _apply_assignment_update(db, a, {"status": "archived", "acknowledge_impact": True}, current_user)
+    db.commit()
+    db.refresh(a)
+    counts = _assignment_counts(db, [a.id]).get(a.id)
+    return _assignment_out(a, counts)
+
+
+@router.post("/{assignment_id}/restore", response_model=AssignmentOut)
+def restore_assignment(assignment_id: str, db: Session = Depends(get_db), current_user: User = Depends(require_roles(*ASSIGNMENT_MANAGERS))):
+    """Restore an archived/closed/draft assignment back to Published."""
+    a = _get_assignment_any(db, assignment_id)
+    a.is_deleted = False
+    _apply_assignment_update(db, a, {"status": "published", "acknowledge_impact": True}, current_user)
+    db.commit()
+    db.refresh(a)
+    counts = _assignment_counts(db, [a.id]).get(a.id)
+    return _assignment_out(a, counts)
+
+
+@router.post("/{assignment_id}/permanent-delete")
+def permanent_delete_assignment(
+    assignment_id: str,
+    payload: PermanentDeleteRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("SUPER_ADMIN")),
+):
+    """Hard delete — Super Admin only, only when no submissions exist.
+
+    With zero submissions the cascades can only remove this assignment's own
+    criteria/targets. The audit log row (no FK to assignments) survives.
+    """
+    a = _get_assignment_any(db, assignment_id)
+    counts = _assignment_counts(db, [a.id])[a.id]
+    if counts["submission_count"] > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot permanently delete: {counts['submission_count']} submission(s) exist. Archive the assignment instead to preserve submissions, grades and feedback.",
+        )
+    if (payload.confirm_title or "").strip() != a.title:
+        raise HTTPException(status_code=400, detail="Confirmation title does not match the assignment title.")
+    audit(db, actor_id=current_user.id, action="assignment.deleted_permanently", resource_type="assignment",
+          resource_id=a.id, details=f"title={a.title};counts={counts}")
+    db.delete(a)
+    db.commit()
+    return {"message": "Assignment permanently deleted", "counts": counts}
 
 
 @router.delete("/{assignment_id}")
 def delete_assignment(assignment_id: str, db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN"))):
-    a = db.query(Assignment).filter(Assignment.id == assignment_id).first()
-    if not a:
-        raise HTTPException(status_code=404, detail="Assignment not found")
-    a.is_deleted = True
-    a.status = "archived"
-    audit(db, actor_id=current_user.id, action="assignment.archived", resource_type="assignment", resource_id=a.id)
+    """Legacy delete = archive (recoverable). Permanent deletion: POST /{id}/permanent-delete."""
+    a = _get_assignment_any(db, assignment_id)
+    a.is_deleted = False
+    _apply_assignment_update(db, a, {"status": "archived", "acknowledge_impact": True}, current_user)
     db.commit()
     return {"message": "Assignment archived"}
 

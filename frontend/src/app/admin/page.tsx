@@ -4,19 +4,24 @@ import { useEffect, useState } from "react";
 import { DashboardShell } from "@/components/layout/DashboardShell";
 import { apiFetch } from "@/lib/api";
 import Link from "next/link";
-import { Users, CalendarCheck, BookOpen, FileText, FolderGit2, HelpCircle, Clock } from "lucide-react";
+import { Users, CalendarCheck, BookOpen, FileText, FolderGit2, HelpCircle, Clock, UserX, Archive, FileEdit, Lock } from "lucide-react";
 
 export default function AdminOverviewPage() {
   const [stats, setStats] = useState<any>(null);
   useEffect(() => { apiFetch("/admin/stats").then(setStats).catch(() => {}); }, []);
 
   const cards = stats ? [
-    { label: "Total Members", value: stats.total_members, icon: Users, href: "/admin/members" },
+    { label: "Total Registered Users", value: stats.total_users ?? stats.total_members, icon: Users, href: "/admin/members" },
+    { label: "Active Users", value: stats.active_members, icon: Users, href: "/admin/members" },
+    { label: "Inactive Users", value: stats.inactive_members, icon: UserX, href: "/admin/members" },
     { label: "Pending Approvals", value: stats.pending_members, icon: Users, href: "/admin/members" },
-    { label: "Active Members", value: stats.active_members, icon: Users, href: "/admin/members" },
-    { label: "Sessions", value: stats.total_sessions, icon: CalendarCheck, href: "/admin/sessions" },
-    { label: "Assignments", value: stats.total_assignments, icon: BookOpen, href: "/admin/assignments" },
+    { label: "Published Assignments", value: stats.assignments_published, icon: BookOpen, href: "/admin/assignments?status=published" },
+    { label: "Draft Assignments", value: stats.assignments_draft, icon: FileEdit, href: "/admin/assignments?status=draft" },
+    { label: "Closed Assignments", value: stats.assignments_closed, icon: Lock, href: "/admin/assignments?status=closed" },
+    { label: "Archived Assignments", value: stats.assignments_archived, icon: Archive, href: "/admin/assignments?status=archived" },
+    { label: "Total Submissions", value: stats.total_submissions, icon: FileText, href: "/admin/submissions" },
     { label: "Pending Submissions", value: stats.pending_submissions, icon: FileText, href: "/admin/submissions" },
+    { label: "Sessions", value: stats.total_sessions, icon: CalendarCheck, href: "/admin/sessions" },
     { label: "Projects", value: stats.total_projects, icon: FolderGit2, href: "/dashboard/projects" },
     { label: "Questions", value: stats.total_questions, icon: HelpCircle, href: "/dashboard/questions" },
   ] : [];

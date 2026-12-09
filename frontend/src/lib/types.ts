@@ -65,13 +65,63 @@ export type Assignment = {
   title: string;
   description?: string | null;
   instructions?: string | null;
+  category?: string | null;
+  attachment_url?: string | null;
   due_date?: string | null;
   max_score: number;
   priority: string;
   status: string;
   target_type: string;
+  target_id?: string | null;
   created_by: string;
   created_at: string;
+  updated_at?: string | null;
+  submission_count?: number;
+  attachment_count?: number;
+  review_count?: number;
+};
+
+export type AssignmentListResponse = {
+  items: Assignment[];
+  total: number;
+  page: number;
+  page_size: number;
+  counts_by_status: Record<string, number>;
+};
+
+export type AssignmentHistoryItem = {
+  id: string;
+  assignment_id: string;
+  actor_id?: string | null;
+  actor_name?: string | null;
+  action: string;
+  changed_fields?: string | null;
+  summary?: string | null;
+  created_at: string;
+};
+
+export type AssignmentImpact = {
+  assignment_id: string;
+  title: string;
+  status: string;
+  submission_count: number;
+  attachment_count: number;
+  review_count: number;
+  can_permanent_delete: boolean;
+  reason: string;
+};
+
+export type UserListResponse = {
+  items: User[];
+  total: number;
+  page: number;
+  page_size: number;
+};
+
+export type UserActivity = {
+  user: User;
+  counts: Record<string, number>;
+  recent_admin_actions: { id: string; action: string; resource_type: string; resource_id?: string | null; created_at: string }[];
 };
 
 export type Submission = {

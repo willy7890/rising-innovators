@@ -46,6 +46,19 @@ app.include_router(api_router, prefix="/api/v1")
 def on_startup():
     # Create tables if they don't exist (for dev convenience; Alembic is also provided)
     Base.metadata.create_all(bind=engine)
+    # Additive-only column migration for existing deployments: create_all never
+    # alters existing tables, so add the nullable assignments.category column
+    # when missing. Safe/idempotent; never drops or rewrites existing data.
+    try:
+        from sqlalchemy import inspect, text
+
+        cols = {c["name"] for c in inspect(engine).get_columns("assignments")}
+        if "category" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE assignments ADD COLUMN category VARCHAR(100)"))
+            print("[startup] Added assignments.category column")
+    except Exception as exc:  # pragma: no cover - startup resilience
+        print(f"[startup] Could not ensure assignments.category: {exc}")
     # Ensure private submission storage exists (never exposed by the /uploads mount).
     os.makedirs(settings.private_uploads_dir, exist_ok=True)
     # create_all does not add indexes to already-existing tables, so create any

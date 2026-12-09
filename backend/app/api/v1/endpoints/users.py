@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 from typing import List, Optional
 from app.core.database import get_db
@@ -26,6 +27,49 @@ def _user_to_out(user: User) -> UserOut:
         avatar_url=user.avatar_url, roles=user.role_names(), created_at=user.created_at,
         last_login_at=user.last_login_at, profile=user.profile,
     )
+
+
+def _active_super_admin_count(db: Session, exclude_user_id: Optional[str] = None) -> int:
+    q = (
+        db.query(func.count(User.id))
+        .join(UserRole, UserRole.user_id == User.id)
+        .join(Role, Role.id == UserRole.role_id)
+        .filter(Role.name == "SUPER_ADMIN", User.is_active == True, User.is_deleted == False)  # noqa: E712
+    )
+    if exclude_user_id:
+        q = q.filter(User.id != exclude_user_id)
+    return q.scalar() or 0
+
+
+def _guard_not_last_active_super_admin(db: Session, target: User) -> None:
+    """Block any change that would leave zero active Super Admins."""
+    if target.is_deleted or not target.is_active:
+        return
+    if "SUPER_ADMIN" not in target.role_names():
+        return
+    if _active_super_admin_count(db, exclude_user_id=target.id) == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot perform this action: this is the last active Super Admin account.",
+        )
+
+
+def _account_status_filter(status: Optional[str]):
+    """Map an admin account-status filter to User column conditions."""
+    s = (status or "").strip().lower()
+    if s == "active":
+        return [User.is_active == True]  # noqa: E712
+    if s in ("inactive", "deactivated"):
+        return [User.is_active == False]  # noqa: E712
+    if s == "pending":
+        return [User.is_approved == False]  # noqa: E712
+    if s == "approved":
+        return [User.is_approved == True]  # noqa: E712
+    if s == "verified":
+        return [User.is_verified == True]  # noqa: E712
+    if s in ("", "all"):
+        return []
+    raise HTTPException(status_code=400, detail=f"Unknown account status filter: {status}")
 
 
 @router.get("/me", response_model=UserOut)
@@ -91,20 +135,80 @@ def delete_my_avatar(
 def list_users(
     q: Optional[str] = None,
     role: Optional[str] = None,
+    status: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
     query = db.query(User).filter(User.is_deleted == False)  # noqa: E712
+    is_admin = any(r in current_user.role_names() for r in ("SUPER_ADMIN", "ADMIN"))
     # non-admins only see approved active members
-    if "SUPER_ADMIN" not in current_user.role_names() and "ADMIN" not in current_user.role_names():
+    if not is_admin:
         query = query.filter(User.is_active == True, User.is_approved == True)  # noqa: E712
     if q:
         like = f"%{q}%"
-        query = query.filter((User.full_name.ilike(like)) | (User.email.ilike(like)))
-    users = query.order_by(User.created_at.desc()).limit(200).all()
+        query = query.filter(or_(
+            User.full_name.ilike(like),
+            User.email.ilike(like),
+            User.phone_number.ilike(like),
+        ))
     if role:
-        users = [u for u in users if role in u.role_names()]
+        query = (
+            query.join(UserRole, UserRole.user_id == User.id)
+            .join(Role, Role.id == UserRole.role_id)
+            .filter(Role.name == role.upper())
+        )
+    if status and is_admin:
+        for cond in _account_status_filter(status):
+            query = query.filter(cond)
+    users = query.order_by(User.created_at.desc()).limit(200).all()
     return [_user_to_out(u) for u in users]
+
+
+@router.get("/admin")
+def admin_list_users(
+    q: Optional[str] = None,
+    role: Optional[str] = None,
+    status: Optional[str] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+):
+    """Paginated admin user listing: search (name/email/phone) + role/status filters.
+
+    status=deleted lists soft-deleted accounts (recoverable via restore).
+    """
+    deleted_only = (status or "").strip().lower() == "deleted"
+    query = db.query(User).filter(User.is_deleted == deleted_only)  # noqa: E712
+    if q:
+        like = f"%{q}%"
+        query = query.filter(or_(
+            User.full_name.ilike(like),
+            User.email.ilike(like),
+            User.phone_number.ilike(like),
+        ))
+    if role:
+        query = (
+            query.join(UserRole, UserRole.user_id == User.id)
+            .join(Role, Role.id == UserRole.role_id)
+            .filter(Role.name == role.upper())
+        )
+    if not deleted_only:
+        for cond in _account_status_filter(status):
+            query = query.filter(cond)
+    total = query.with_entities(func.count(User.id)).scalar() or 0
+    users = (
+        query.order_by(User.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    return {
+        "items": [_user_to_out(u).model_dump(mode="json") for u in users],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
 
 
 # Roles & permissions (admin) - must be declared before /{user_id}
@@ -355,21 +459,169 @@ def admin_update_user(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
 ):
-    user = db.query(User).filter(User.id == user_id).first()
+    user = db.query(User).filter(User.id == user_id, User.is_deleted == False).first()  # noqa: E712
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    for field in ["full_name", "is_active", "is_approved", "is_verified"]:
+
+    updates = payload.model_dump(exclude_none=True)
+
+    # Validate email/phone before mutating anything (single transaction below).
+    new_email = None
+    if payload.email is not None:
+        new_email = _normalize_email(payload.email)
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", new_email):
+            raise HTTPException(status_code=400, detail="Invalid email address")
+        clash = (
+            db.query(User)
+            .filter(func.lower(User.email) == new_email, User.id != user.id, User.is_deleted == False)  # noqa: E712
+            .first()
+        )
+        if clash:
+            raise HTTPException(status_code=400, detail="A user with this email already exists")
+    new_phone = None
+    if payload.phone_number is not None:
+        new_phone = _normalize_phone(payload.phone_number) if payload.phone_number.strip() else None
+        if new_phone:
+            clash = db.query(User).filter(User.phone_number == new_phone, User.id != user.id, User.is_deleted == False).first()  # noqa: E712
+            if clash:
+                raise HTTPException(status_code=400, detail="A user with this phone number already exists")
+
+    # Role validation (all roles must exist before replacing any).
+    new_roles = None
+    if payload.roles is not None:
+        new_roles = [r.upper().strip() for r in payload.roles]
+        for role_name in new_roles:
+            if not db.query(Role).filter(Role.name == role_name).first():
+                raise HTTPException(status_code=400, detail=f"Unknown role: {role_name}")
+
+    # Safety guards: never deactivate yourself, never strand the system
+    # without an active Super Admin (deactivation or SUPER_ADMIN removal).
+    if payload.is_active is False and user.id == current_user.id:
+        raise HTTPException(status_code=400, detail="You cannot deactivate your own account.")
+    if payload.is_active is False or (new_roles is not None and "SUPER_ADMIN" not in new_roles):
+        _guard_not_last_active_super_admin(db, user)
+
+    if payload.full_name is not None:
+        name = payload.full_name.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Full name must not be empty")
+        user.full_name = name
+    if new_email is not None:
+        user.email = new_email
+    if payload.phone_number is not None:
+        user.phone_number = new_phone
+    if payload.department is not None:
+        user.department = payload.department.strip() or None
+    for field in ["is_active", "is_approved", "is_verified"]:
         val = getattr(payload, field)
         if val is not None:
             setattr(user, field, val)
-    if payload.roles is not None:
-        # replace roles
+    if new_roles is not None:
         db.query(UserRole).filter(UserRole.user_id == user.id).delete()
-        for role_name in payload.roles:
+        db.flush()
+        for role_name in new_roles:
             role = db.query(Role).filter(Role.name == role_name).first()
-            if role:
-                db.add(UserRole(user_id=user.id, role_id=role.id))
-    audit(db, actor_id=current_user.id, action="user.admin_updated", resource_type="user", resource_id=user.id, details=str(payload.model_dump(exclude_none=True)))
+            db.add(UserRole(user_id=user.id, role_id=role.id))
+    audit(db, actor_id=current_user.id, action="user.admin_updated", resource_type="user", resource_id=user.id, details=str(updates))
+    db.commit()
+    db.refresh(user)
+    return _user_to_out(user)
+
+
+def _user_activity_counts(db: Session, user: User) -> dict:
+    from app.models.learning import Submission, SubmissionFile, SubmissionReview
+    from app.models.community import Question
+    from app.models.attendance import AttendanceRecord
+    from app.models.notification import AuditLog, Notification
+
+    return {
+        "submissions": db.query(func.count(Submission.id)).filter(Submission.user_id == user.id).scalar() or 0,
+        "submitted_submissions": db.query(func.count(Submission.id)).filter(
+            Submission.user_id == user.id, Submission.status != "draft"
+        ).scalar() or 0,
+        "submission_files": db.query(func.count(SubmissionFile.id)).filter(SubmissionFile.uploaded_by == user.id).scalar() or 0,
+        "reviews_given": db.query(func.count(SubmissionReview.id)).filter(SubmissionReview.reviewer_id == user.id).scalar() or 0,
+        "questions": db.query(func.count(Question.id)).filter(Question.author_id == user.id).scalar() or 0,
+        "attendance_records": db.query(func.count(AttendanceRecord.id)).filter(AttendanceRecord.user_id == user.id).scalar() or 0,
+        "notifications": db.query(func.count(Notification.id)).filter(Notification.user_id == user.id).scalar() or 0,
+        "admin_actions": db.query(func.count(AuditLog.id)).filter(AuditLog.actor_id == user.id).scalar() or 0,
+    }
+
+
+@router.get("/{user_id}/activity")
+def get_user_activity(
+    user_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+):
+    """Admin profile/activity view: account facts + preserved-record counts."""
+    from app.models.notification import AuditLog
+
+    user = db.query(User).filter(User.id == user_id, User.is_deleted == False).first()  # noqa: E712
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    recent = (
+        db.query(AuditLog)
+        .filter(AuditLog.actor_id == user.id)
+        .order_by(AuditLog.created_at.desc())
+        .limit(10)
+        .all()
+    )
+    return {
+        "user": _user_to_out(user).model_dump(mode="json"),
+        "counts": _user_activity_counts(db, user),
+        "recent_admin_actions": [
+            {"id": l.id, "action": l.action, "resource_type": l.resource_type,
+             "resource_id": l.resource_id, "created_at": l.created_at}
+            for l in recent
+        ],
+    }
+
+
+@router.delete("/{user_id}")
+def admin_delete_user(
+    user_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("SUPER_ADMIN")),
+):
+    """Soft-delete a user (Super Admins only).
+
+    The row and every related record (submissions, files, reviews/grades,
+    attendance, questions) are preserved — only `is_deleted`/`is_active`
+    change, because hard deletion would cascade-destroy shared records
+    (`Submission.user_id` is ON DELETE CASCADE) or fail on restricted FKs.
+    The account can be brought back with POST /{user_id}/restore.
+    """
+    user = db.query(User).filter(User.id == user_id, User.is_deleted == False).first()  # noqa: E712
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.id == current_user.id:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account.")
+    _guard_not_last_active_super_admin(db, user)
+    counts = _user_activity_counts(db, user)
+    user.is_deleted = True
+    user.is_active = False
+    audit(db, actor_id=current_user.id, action="user.deleted", resource_type="user", resource_id=user.id,
+          details=f"soft_delete; preserved_counts={counts}")
+    db.commit()
+    return {
+        "message": "User deleted. Their submissions, grades and other records were preserved.",
+        "preserved_counts": counts,
+    }
+
+
+@router.post("/{user_id}/restore", response_model=UserOut)
+def admin_restore_user(
+    user_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("SUPER_ADMIN")),
+):
+    user = db.query(User).filter(User.id == user_id, User.is_deleted == True).first()  # noqa: E712
+    if not user:
+        raise HTTPException(status_code=404, detail="Deleted user not found")
+    user.is_deleted = False
+    user.is_active = True
+    audit(db, actor_id=current_user.id, action="user.restored", resource_type="user", resource_id=user.id)
     db.commit()
     db.refresh(user)
     return _user_to_out(user)
