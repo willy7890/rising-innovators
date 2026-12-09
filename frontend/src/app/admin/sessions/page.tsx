@@ -1,0 +1,164 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { DashboardShell } from "@/components/layout/DashboardShell";
+import { apiFetch, API_BASE, getToken } from "@/lib/api";
+import type { Session } from "@/lib/types";
+import { QRCodeSVG } from "qrcode.react";
+
+export default function AdminSessionsPage() {
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [form, setForm] = useState({
+    title: "", description: "", session_type: "workshop", location_name: "",
+    latitude: "", longitude: "", radius_meters: "100",
+    start_time: "", end_time: "", attendance_code: ""
+  });
+  const [qrSessionId, setQrSessionId] = useState<string | null>(null);
+
+  const load = () => apiFetch<Session[]>("/attendance/sessions").then(setSessions).catch((e) => setMsg({ type: "err", text: e.message }));
+  useEffect(() => { load(); }, []);
+
+  const create = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    try {
+      const payload: any = {
+        ...form,
+        radius_meters: Number(form.radius_meters || 100),
+        latitude: form.latitude ? Number(form.latitude) : null,
+        longitude: form.longitude ? Number(form.longitude) : null,
+        start_time: new Date(form.start_time).toISOString(),
+        end_time: new Date(form.end_time).toISOString(),
+      };
+      await apiFetch("/attendance/sessions", { method: "POST", body: JSON.stringify(payload) });
+      setMsg({ type: "ok", text: "Session created." });
+      setForm({ title: "", description: "", session_type: "workshop", location_name: "", latitude: "", longitude: "", radius_meters: "100", start_time: "", end_time: "", attendance_code: "" });
+      load();
+    } catch (e: any) { setMsg({ type: "err", text: e.message }); }
+  };
+
+  const toggle = async (s: Session) => {
+    try { await apiFetch(`/attendance/sessions/${s.id}/${s.is_open ? "close" : "open"}`, { method: "POST" }); load(); }
+    catch (e: any) { setMsg({ type: "err", text: e.message }); }
+  };
+
+  const regenQr = async (s: Session) => {
+    try { await apiFetch(`/attendance/sessions/${s.id}/qr/regenerate`, { method: "POST" }); setQrSessionId(s.id); setMsg({ type: "ok", text: "QR code regenerated." }); load(); }
+    catch (e: any) { setMsg({ type: "err", text: e.message }); }
+  };
+  const disableQr = async (s: Session) => {
+    try { await apiFetch(`/attendance/sessions/${s.id}/qr/disable`, { method: "POST" }); setMsg({ type: "ok", text: "QR code disabled." }); load(); }
+    catch (e: any) { setMsg({ type: "err", text: e.message }); }
+  };
+
+  const exportCsv = async (id: string) => {
+    const token = getToken();
+    const res = await fetch(`${API_BASE}/attendance/sessions/${id}/export`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) { setMsg({ type: "err", text: "Export failed" }); return; }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `attendance-${id}.csv`; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const useMyLocation = () => {
+    if (!navigator.geolocation) { setMsg({ type: "err", text: "Geolocation is not supported in this browser." }); return; }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setForm(f => ({ ...f, latitude: String(pos.coords.latitude), longitude: String(pos.coords.longitude) }));
+        setMsg({ type: "ok", text: `Location captured (accuracy ~${Math.round(pos.coords.accuracy)}m).` });
+      },
+      (err) => setMsg({ type: "err", text: `Could not get location: ${err.message}. Please allow location permission or enter coordinates manually.` }),
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const checkInUrl = (s: Session) => {
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    return `${origin}/dashboard/attendance?session=${encodeURIComponent(s.id)}&token=${encodeURIComponent(s.qr_token || "")}`;
+  };
+
+  return (
+    <DashboardShell title="Manage Sessions">
+      <div className="space-y-6">
+        {msg && <div className={`p-3 rounded-lg text-sm border ${msg.type === "ok" ? "bg-green-50 text-green-700 border-green-100" : "bg-red-50 text-red-700 border-red-100"}`}>{msg.text}</div>}
+
+        <form onSubmit={create} className="card-pad space-y-4">
+          <h2 className="font-semibold text-ink">Create attendance session</h2>
+          <div className="grid md:grid-cols-2 gap-4">
+            <div><label className="label">Title</label><input className="input" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} required /></div>
+            <div><label className="label">Session type</label><input className="input" value={form.session_type} onChange={e => setForm({ ...form, session_type: e.target.value })} placeholder="workshop / meetup / training" /></div>
+          </div>
+          <div><label className="label">Description</label><textarea className="input" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></div>
+          <div className="grid md:grid-cols-2 gap-4">
+            <div><label className="label">Start time</label><input type="datetime-local" className="input" value={form.start_time} onChange={e => setForm({ ...form, start_time: e.target.value })} required /></div>
+            <div><label className="label">End time</label><input type="datetime-local" className="input" value={form.end_time} onChange={e => setForm({ ...form, end_time: e.target.value })} required /></div>
+          </div>
+          <div className="grid md:grid-cols-3 gap-4">
+            <div><label className="label">Location name</label><input className="input" value={form.location_name} onChange={e => setForm({ ...form, location_name: e.target.value })} /></div>
+            <div><label className="label">Latitude</label><input className="input" value={form.latitude} onChange={e => setForm({ ...form, latitude: e.target.value })} placeholder="e.g. -6.7924" /></div>
+            <div><label className="label">Longitude</label><input className="input" value={form.longitude} onChange={e => setForm({ ...form, longitude: e.target.value })} placeholder="e.g. 39.2083" /></div>
+          </div>
+          <div className="flex flex-wrap gap-3 items-end">
+            <div className="w-48"><label className="label">Radius (meters)</label><input className="input" type="number" value={form.radius_meters} onChange={e => setForm({ ...form, radius_meters: e.target.value })} /></div>
+            <div className="flex-1 min-w-[220px]"><label className="label">Attendance code (optional fallback)</label><input className="input" value={form.attendance_code} onChange={e => setForm({ ...form, attendance_code: e.target.value })} placeholder="e.g. RI-2026" /></div>
+            <button type="button" className="btn-secondary" onClick={useMyLocation}>Use my current location</button>
+          </div>
+          <p className="text-xs text-muted">Set venue lat/lng + radius to enforce GPS verification. GPS is captured only when a member checks in (no continuous tracking). For production, use HTTPS so mobile browsers allow location.</p>
+          <button className="btn-primary" type="submit">Create session</button>
+        </form>
+
+        <div className="card">
+          <div className="p-5 border-b border-border"><h2 className="font-semibold text-ink">Sessions</h2></div>
+          <div className="divide-y divide-border">
+            {sessions.length === 0 ? <div className="p-6 text-sm text-muted">No sessions yet.</div> : sessions.map((s) => (
+              <div key={s.id} className="p-5 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="font-medium text-ink">{s.title}</h3>
+                      <span className={`badge ${s.is_open ? "badge-green" : "badge-gray"}`}>{s.is_open ? "Open" : "Closed"}</span>
+                    </div>
+                    <p className="text-sm text-muted mt-1">{s.description || "No description"}</p>
+                    <div className="text-xs text-muted mt-2 space-y-1">
+                      <p>{new Date(s.start_time).toLocaleString()} — {new Date(s.end_time).toLocaleString()}</p>
+                      {s.attendance_code ? <p>Fallback code: <span className="font-mono font-semibold text-ink">{s.attendance_code}</span></p> : null}
+                      {s.latitude != null && <p>Venue: {s.latitude}, {s.longitude} (radius {s.radius_meters}m)</p>}
+                      {s.qr_expires_at && <p>QR expires: {new Date(s.qr_expires_at).toLocaleString()}</p>}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    <button className="btn-secondary" onClick={() => toggle(s)}>{s.is_open ? "Close" : "Open"}</button>
+                    <button className="btn-secondary" onClick={() => regenQr(s)}>Generate/Regenerate QR</button>
+                    <button className="btn-secondary" onClick={() => disableQr(s)}>Disable QR</button>
+                    <button className="btn-secondary" onClick={() => exportCsv(s.id)}>Export CSV</button>
+                    <a className="btn-secondary" href={`/admin/sessions/${s.id}`}>View attendance</a>
+                  </div>
+                </div>
+
+                {s.qr_token && (
+                  <div className="border border-border rounded-lg p-4 bg-bg flex flex-col md:flex-row gap-4 items-start">
+                    <div className="bg-white p-3 rounded-lg border border-border">
+                      <QRCodeSVG value={checkInUrl(s)} size={180} includeMargin />
+                    </div>
+                    <div className="text-sm">
+                      <p className="font-medium text-ink">Scan to check in</p>
+                      <p className="text-muted mt-1">Members scan this QR, sign in if needed, allow GPS, and submit one-time check-in for this session.</p>
+                      <p className="text-xs text-muted mt-2 break-all"><span className="font-medium text-ink">Check-in link:</span> {checkInUrl(s)}</p>
+                      <div className="flex gap-2 mt-3">
+                        <button className="btn-secondary text-xs" onClick={() => navigator.clipboard.writeText(checkInUrl(s))}>Copy link</button>
+                        <button className="btn-secondary text-xs" onClick={() => window.print()}>Print</button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </DashboardShell>
+  );
+}
