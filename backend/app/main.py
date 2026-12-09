@@ -18,13 +18,20 @@ app = FastAPI(
     docs_url="/api/docs",
 )
 
+# Origins come from settings.cors_origins_list (CORS_ORIGINS env var +
+# FRONTEND_URL) plus the Vercel-preview regex: production
+# https://rising-innovators.vercel.app and localhost dev origins only.
+# Explicit methods/headers so Authorization/Content-Type preflights
+# (OPTIONS) succeed from the deployed frontend; token auth is unchanged
+# (Bearer header, no cookies are required by the frontend).
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
     allow_origin_regex=settings.cors_origin_regex,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
+    expose_headers=["Content-Disposition"],
 )
 
 # Static uploads

@@ -1,4 +1,46 @@
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+/**
+ * Central API base URL — every frontend call (auth, profile, dashboard,
+ * assignments, attendance, messages, notifications, websockets, file and
+ * avatar uploads) goes through `API_BASE`/`API_ORIGIN` derived here, so no
+ * call site hardcodes a host.
+ *
+ * Production (Vercel): NEXT_PUBLIC_API_URL=https://rising-innovators.onrender.com/api/v1
+ * The value is normalized to end with exactly one `/api/v1` — an origin-only
+ * value (`https://rising-innovators.onrender.com`) and a trailing slash are
+ * accepted, and `/api/v1` is never duplicated.
+ *
+ * Local development only: falls back to http://localhost:8000/api/v1.
+ * In production a missing (or localhost) value fails loudly instead of
+ * silently falling back to localhost, which is unreachable from a deployed
+ * browser (ERR_CONNECTION_REFUSED on localhost:8000).
+ */
+function resolveApiBase(): string {
+  const raw = (process.env.NEXT_PUBLIC_API_URL || "").trim();
+  if (raw) {
+    const trimmed = raw.replace(/\/+$/, "");
+    const base = trimmed.endsWith("/api/v1") ? trimmed : `${trimmed}/api/v1`;
+    if (
+      process.env.NODE_ENV === "production" &&
+      /(^|\/\/)(localhost|127\.0\.0\.1)(:|$|\/)/.test(base)
+    ) {
+      throw new Error(
+        `NEXT_PUBLIC_API_URL points at localhost (${base}) in a production build. ` +
+          `Set NEXT_PUBLIC_API_URL=https://rising-innovators.onrender.com/api/v1 on Vercel and redeploy.`
+      );
+    }
+    return base;
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "NEXT_PUBLIC_API_URL is not set for this production build. " +
+        "Set NEXT_PUBLIC_API_URL=https://rising-innovators.onrender.com/api/v1 on Vercel and redeploy; " +
+        "refusing to fall back to http://localhost:8000."
+    );
+  }
+  return "http://localhost:8000/api/v1";
+}
+
+export const API_BASE = resolveApiBase();
 export const API_ORIGIN = API_BASE.replace(/\/api\/v1\/?$/, "");
 
 const ACCESS_KEY = "access_token";
@@ -35,6 +77,26 @@ export function clearTokens() {
   sessionStorage.removeItem(REFRESH_KEY);
 }
 
+/**
+ * `fetch` only throws (TypeError: Failed to fetch) when the request never
+ * reaches a server (browser console: ERR_CONNECTION_REFUSED). Turn that
+ * cryptic failure into an actionable message for the current environment:
+ * locally the backend usually is not running; in production it means the
+ * deployed backend (or NEXT_PUBLIC_API_URL on Vercel) is wrong/down.
+ */
+async function fetchOrBackendDownError(input: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch {
+    const hint =
+      process.env.NODE_ENV === "production"
+        ? "Check that NEXT_PUBLIC_API_URL on Vercel points at the deployed backend and that it is healthy."
+        : "Start the whole app with ./scripts/dev.sh from the project root " +
+          "(or: cd backend && uvicorn app.main:app --reload --port 8000), then retry.";
+    throw new Error(`Cannot reach the backend server at ${API_ORIGIN}. ${hint}`);
+  }
+}
+
 export async function apiFetch<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = {
@@ -45,14 +107,14 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
   }
   if (token) headers["Authorization"] = `Bearer ${token}`;
 
-  let res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  let res = await fetchOrBackendDownError(`${API_BASE}${path}`, { ...options, headers });
 
   if (res.status === 401 && getRefreshToken()) {
     const refreshed = await tryRefresh();
     if (refreshed) {
       const token2 = getToken();
       if (token2) headers["Authorization"] = `Bearer ${token2}`;
-      res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+      res = await fetchOrBackendDownError(`${API_BASE}${path}`, { ...options, headers });
     }
   }
 
@@ -113,13 +175,13 @@ export async function apiBlob(path: string): Promise<Blob> {
   const headers: Record<string, string> = {};
   if (token) headers["Authorization"] = `Bearer ${token}`;
 
-  let res = await fetch(`${API_BASE}${path}`, { headers });
+  let res = await fetchOrBackendDownError(`${API_BASE}${path}`, { headers });
   if (res.status === 401 && getRefreshToken()) {
     const refreshed = await tryRefresh();
     if (refreshed) {
       const token2 = getToken();
       if (token2) headers["Authorization"] = `Bearer ${token2}`;
-      res = await fetch(`${API_BASE}${path}`, { headers });
+      res = await fetchOrBackendDownError(`${API_BASE}${path}`, { headers });
     }
   }
   if (!res.ok) {

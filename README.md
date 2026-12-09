@@ -98,6 +98,18 @@ npm run dev
 
 Frontend: http://localhost:3000
 
+### One-command dev (Postgres + backend + frontend)
+
+```bash
+./scripts/dev.sh   # from the project root; starts whatever is not already running
+```
+
+> **Troubleshooting `net::ERR_CONNECTION_REFUSED` on `localhost:8000`** (e.g. on
+> `/api/v1/auth/register`): nothing is listening on port 8000 — the backend is
+> not running (starting only the frontend is not enough), or PostgreSQL is down
+> so the backend crashed on startup. Run `./scripts/dev.sh` above, or check
+> `curl http://localhost:8000/health` in a terminal.
+
 ## Core Workflows
 
 ### A. Register/Login
