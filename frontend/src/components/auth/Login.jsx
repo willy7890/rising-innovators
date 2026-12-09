@@ -14,6 +14,7 @@ import {
   AlertCircle,
   Sparkles,
   ShieldCheck,
+  Clock,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -267,11 +268,26 @@ function LoginForm({ active, onSwitchRegister, prefilledEmail }) {
         <p className="auth-form-sub">Log in to continue building, learning, and collaborating.</p>
       </div>
 
-      {error && (
+      {error && /pending admin approval/i.test(error) ? (
         <div className="auth-alert auth-alert--error auth-rise auth-d2" role="alert">
-          <AlertCircle size={17} aria-hidden="true" />
-          <span>{error}</span>
+          <Clock size={17} aria-hidden="true" />
+          <div>
+            <strong>Your account is waiting for admin approval</strong>
+            <ul className="auth-alert-list">
+              <li>Your registration was received successfully — nothing is wrong with your password.</li>
+              <li>An administrator reviews new accounts before first sign-in. Once approved, you can log in with this same email and password.</li>
+              <li>Make sure this is the exact email you signed up with. If you registered recently, please wait for the review, or contact the Rising Innovators Hub team/admins if it takes long.</li>
+              <li>Already approved? Try clearing the password field and logging in again.</li>
+            </ul>
+          </div>
         </div>
+      ) : (
+        error && (
+          <div className="auth-alert auth-alert--error auth-rise auth-d2" role="alert">
+            <AlertCircle size={17} aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        )
       )}
 
       <form onSubmit={submit} noValidate>

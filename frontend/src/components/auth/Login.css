@@ -562,6 +562,13 @@
   background: var(--auth-success-bg);
   border-color: var(--auth-success-border);
 }
+.auth-alert-list {
+  margin: 6px 0 0;
+  padding-left: 16px;
+}
+.auth-alert-list li {
+  margin: 2px 0;
+}
 
 .auth-field {
   margin-bottom: 4px;
