@@ -44,10 +44,27 @@ See `.env.example`. Key ones:
 - SMTP settings for real email delivery
 - GitHub OAuth credentials for GitHub integration
 
+## Permanent Cloud Storage (Render)
+Render's local filesystem is ephemeral — uploads written to `./uploads` or
+`./private_uploads` are lost on redeploy/instance replacement. Production
+must use S3-compatible object storage:
+
+- `STORAGE_BACKEND=s3`
+- `S3_BUCKET` (private bucket), `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`
+- `S3_ENDPOINT_URL` — only for S3-compatible stores (e.g. Cloudflare R2: `https://<account-id>.r2.cloudflarestorage.com`); empty for AWS S3
+- `S3_PREFIX` — optional key prefix
+
+File bytes are stored only in the bucket; PostgreSQL keeps `s3/<key>`
+references. Submission/chat files are streamed by the backend after
+authorization checks (no public/signed URLs, no credentials in frontend code).
+Verify a deploy via `GET /health` → `"storage_backend": "s3"`. After first
+deploy, migrate any pre-existing local uploads with
+`python scripts/migrate_uploads_to_s3.py` (supports `--dry-run`).
+
 ## Production Hardening Checklist
 - Use strong `SECRET_KEY` and rotate credentials
 - Enable HTTPS (required for browser geolocation)
-- Configure S3 and signed URLs for private files
+- Configure a private S3-compatible bucket (`STORAGE_BACKEND=s3`); private files are served through authorization-checked backend endpoints, never public URLs
 - Add rate limiting (auth, uploads)
 - Add centralized logging/monitoring
 - Run DB backups and migrations

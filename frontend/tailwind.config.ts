@@ -31,10 +31,12 @@ const config: Config = {
         success: "#16A34A",
       },
       fontFamily: {
-        // Primary application font (next/font/google, see src/app/layout.tsx).
-        sans: ["var(--font-jakarta)", "Plus Jakarta Sans", "ui-sans-serif", "system-ui", "-apple-system", "Segoe UI", "Roboto", "Arial", "sans-serif"],
-        display: ["var(--font-jakarta)", "Plus Jakarta Sans", "ui-sans-serif", "system-ui", "-apple-system", "Segoe UI", "Roboto", "Arial", "sans-serif"],
-        // Dense UI (tables, forms, labels, dashboards): Inter.
+        // Typography system (next/font/google, see src/app/layout.tsx):
+        // Lora serif for headings/display/welcome text; Inter for everything
+        // else (body, navigation, buttons, forms, chat, notifications, stats).
+        sans: ["var(--font-inter)", "Inter", "ui-sans-serif", "system-ui", "-apple-system", "Segoe UI", "Roboto", "Arial", "sans-serif"],
+        display: ["var(--font-serif)", "Lora", "Georgia", "'Times New Roman'", "serif"],
+        serif: ["var(--font-serif)", "Lora", "Georgia", "'Times New Roman'", "serif"],
         ui: ["var(--font-inter)", "Inter", "ui-sans-serif", "system-ui", "-apple-system", "Segoe UI", "Roboto", "Arial", "sans-serif"],
       },
       boxShadow: {

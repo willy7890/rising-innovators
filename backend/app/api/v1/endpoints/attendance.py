@@ -14,6 +14,7 @@ from app.models.user import User
 from app.models.attendance import Session as AttendanceSession, AttendanceRecord
 from app.schemas.entities import SessionCreate, SessionOut, CheckInRequest, AttendanceOut
 from app.services.notify import audit, create_notification
+from app.services.storage import avatar_url_for
 
 router = APIRouter()
 
@@ -269,7 +270,7 @@ def session_records(session_id: str, db: Session = Depends(get_db), current_user
             "user_id": r.user_id,
             "user_name": u.full_name if u else "Unknown",
             "user_email": u.email if u else None,
-            "avatar_url": u.avatar_url if u else None,
+            "avatar_url": avatar_url_for(u) if u else None,
             "status": r.status,
             "check_in_method": r.check_in_method,
             "check_in_time": r.check_in_time,

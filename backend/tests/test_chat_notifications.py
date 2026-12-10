@@ -1,7 +1,7 @@
 import os, io
 os.environ.setdefault("DATABASE_URL", "sqlite:///./test_pytest_chat.db")
 os.environ.setdefault("SECRET_KEY", "test-secret-chat")
-os.environ.setdefault("FIRST_SUPERUSER_EMAIL", "admin3@test.local")
+os.environ.setdefault("FIRST_SUPERUSER_EMAIL", "admin@test.local")
 os.environ.setdefault("FIRST_SUPERUSER_PASSWORD", "ChangeMe123!")
 from fastapi.testclient import TestClient
 
@@ -18,14 +18,14 @@ def login(c, email, pw="Password123!"):
 
 def test_chat_media_voice_groups_and_notifications():
     with setup() as client:
-        ah = login(client, "admin3@test.local", "ChangeMe123!")
+        ah = login(client, "admin@test.local", "ChangeMe123!")
         for name, email in [("User A","ca@test.local"), ("User B","cb@test.local"), ("User C","cc@test.local")]:
             r = client.post("/api/v1/auth/register", json={"full_name": name, "email": email, "password": "Password123!"})
             assert r.status_code == 200, r.text
         users = client.get("/api/v1/users", headers=ah).json()
         by = {u["email"]: u for u in users}
         for u in by.values():
-            if u["email"].endswith("@test.local") and "admin3" not in u["email"]:
+            if u["email"].endswith("@test.local") and "admin@test.local" not in u["email"]:
                 client.patch(f"/api/v1/users/{u['id']}", json={"is_approved": True, "is_verified": True}, headers=ah)
         a_h, b_h, c_h = login(client,"ca@test.local"), login(client,"cb@test.local"), login(client,"cc@test.local")
         a, b, c = by["ca@test.local"], by["cb@test.local"], by["cc@test.local"]
@@ -120,8 +120,11 @@ def test_chat_media_voice_groups_and_notifications():
         # websocket notification connectivity
         token = b_h["Authorization"].split()[1]
         with client.websocket_connect(f"/api/v1/notifications/ws?token={token}") as ws:
+            # Initial unread_counts sync frame is sent on connect (reconnect safety).
+            assert ws.receive_json()["type"] == "unread_counts"
             ws.send_text("ping"); assert ws.receive_text() == "pong"
         with client.websocket_connect(f"/api/v1/messages/ws?token={token}") as ws:
+            assert ws.receive_json()["type"] == "unread_counts"
             ws.send_text(json_ping()); assert ws.receive_json()["type"] == "pong"
         # sidebar pin/favorite/mark-unread (conversations list state)
         r = client.patch(f"/api/v1/messages/conversations/{cid}/members/me", json={"pinned": True, "is_favorite": True}, headers=a_h)

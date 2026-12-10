@@ -35,7 +35,7 @@ export function BrandLogo({ variant = "mark", className = "", imgClassName = "" 
         <span
           role="img"
           aria-label={BRAND_NAME}
-          className={`inline-flex flex-none items-center justify-center rounded-xl bg-gradient-to-br from-green-500 via-primary to-[#0b6e00] font-display text-sm font-extrabold tracking-wide text-white shadow ${className}`}
+          className={`inline-flex flex-none items-center justify-center rounded-xl bg-gradient-to-br from-green-500 via-primary to-[#0b6e00] font-display text-sm font-semibold tracking-wide text-white shadow ${className}`}
         >
           RI
         </span>
@@ -43,7 +43,7 @@ export function BrandLogo({ variant = "mark", className = "", imgClassName = "" 
     }
     return (
       <span role="img" aria-label={BRAND_NAME} className={`inline-flex flex-col justify-center leading-tight ${className}`}>
-        <span className="font-display text-[15px] font-extrabold text-ink">Rising Innovators</span>
+        <span className="font-display text-[15px] font-semibold text-ink">Rising Innovators</span>
         <span className="text-[10px] font-bold uppercase tracking-[0.38em] text-primary">Hub</span>
       </span>
     );

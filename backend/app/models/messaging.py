@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import String, Boolean, ForeignKey, Text, DateTime, UniqueConstraint, Integer
+from sqlalchemy import String, Boolean, ForeignKey, Text, DateTime, UniqueConstraint, Integer, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 from app.models.base import TimestampMixin, SoftDeleteMixin, gen_uuid
@@ -40,6 +40,7 @@ class ConversationMember(Base, TimestampMixin):
 
 class Message(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "messages"
+    __table_args__ = (Index("ix_messages_conversation_created", "conversation_id", "created_at"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
     conversation_id: Mapped[str] = mapped_column(String(36), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
@@ -61,7 +62,10 @@ class MessageAttachment(Base, TimestampMixin):
     message_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("messages.id", ondelete="CASCADE"), nullable=True)
     uploaded_by: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Permanent storage reference: "s3/<key>" for cloud, legacy "/uploads/...".
     file_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    storage_backend: Mapped[str] = mapped_column(String(20), default="local", nullable=False)
+    storage_key: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     file_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     file_size: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 

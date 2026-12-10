@@ -7,7 +7,7 @@ from app.core.deps import get_current_active_user, require_roles
 from app.models.user import User, Profile, Role, UserRole, Permission, RolePermission, MemberInvitation
 from app.schemas.user import UserOut, ProfileUpdate, UserAdminUpdate, RoleOut, RoleCreate, PermissionOut
 from app.services.notify import audit
-from app.services.storage import save_upload, delete_local_upload, IMAGE_EXTENSIONS, MAX_AVATAR_SIZE
+from app.services.storage import save_upload, delete_local_upload, delete_stored, serve_stored, avatar_url_for, media_type_for, IMAGE_EXTENSIONS, MAX_AVATAR_SIZE
 from datetime import datetime, timedelta, timezone
 import secrets
 import re
@@ -24,7 +24,7 @@ def _user_to_out(user: User) -> UserOut:
         phone_number=getattr(user, "phone_number", None),
         department=getattr(user, "department", None),
         is_active=user.is_active, is_verified=user.is_verified, is_approved=user.is_approved,
-        avatar_url=user.avatar_url, roles=user.role_names(), created_at=user.created_at,
+        avatar_url=avatar_url_for(user), roles=user.role_names(), created_at=user.created_at,
         last_login_at=user.last_login_at, profile=user.profile,
     )
 
@@ -111,9 +111,33 @@ def upload_my_avatar(
     db.commit()
     # Delete old file after commit; ignore cleanup errors
     if old_path and old_path != meta["file_path"]:
-        delete_local_upload(old_path)
+        delete_stored(old_path)
     db.refresh(current_user)
     return _user_to_out(current_user)
+
+
+@router.get("/{user_id}/avatar")
+@router.get("/{user_id}/avatar{file_ext}")
+def get_user_avatar(user_id: str, db: Session = Depends(get_db), file_ext: str = ""):
+    """Stream a member's avatar from permanent storage (local dev or cloud).
+
+    Public like the former /uploads static mount (avatars are shown to all
+    members); the bytes always come from the stored reference, so cloud
+    avatars survive redeploys and browser restarts.
+    """
+    user = db.query(User).filter(User.id == user_id, User.is_deleted == False).first()  # noqa: E712
+    if not user or not user.avatar_url:
+        raise HTTPException(status_code=404, detail="Avatar not found")
+    resp = serve_stored(
+        user.avatar_url,
+        media_type=media_type_for(user.avatar_url),
+        filename=f"avatar{file_ext or ''}",
+        inline=True,
+        extra_headers={"Cache-Control": "public, max-age=3600"},
+    )
+    if resp is None:
+        raise HTTPException(status_code=404, detail="Avatar not found")
+    return resp
 
 
 @router.delete("/me/avatar", response_model=UserOut)
@@ -126,7 +150,7 @@ def delete_my_avatar(
     audit(db, actor_id=current_user.id, action="user.avatar_deleted", resource_type="user", resource_id=current_user.id)
     db.commit()
     if old_path:
-        delete_local_upload(old_path)
+        delete_stored(old_path)
     db.refresh(current_user)
     return _user_to_out(current_user)
 
@@ -435,7 +459,7 @@ def admin_delete_user_avatar(
           details=f"removed_avatar={old_path}")
     db.commit()
     if old_path:
-        delete_local_upload(old_path)
+        delete_stored(old_path)
     db.refresh(user)
     return _user_to_out(user)
 

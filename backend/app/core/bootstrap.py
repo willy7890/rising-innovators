@@ -65,6 +65,12 @@ def ensure_schema(db: Session) -> None:
         ("conversation_members", "ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS pinned BOOLEAN DEFAULT FALSE", "ALTER TABLE conversation_members ADD COLUMN pinned BOOLEAN DEFAULT 0"),
         ("messages", "ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN DEFAULT FALSE", "ALTER TABLE messages ADD COLUMN is_pinned BOOLEAN DEFAULT 0"),
         ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS actor_id VARCHAR(36)", "ALTER TABLE notifications ADD COLUMN actor_id VARCHAR(36)"),
+        ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS conversation_id VARCHAR(36)", "ALTER TABLE notifications ADD COLUMN conversation_id VARCHAR(36)"),
+        ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS source_message_id VARCHAR(36)", "ALTER TABLE notifications ADD COLUMN source_message_id VARCHAR(36)"),
+        ("submission_files", "ALTER TABLE submission_files ADD COLUMN IF NOT EXISTS storage_backend VARCHAR(20) DEFAULT 'local'", "ALTER TABLE submission_files ADD COLUMN storage_backend VARCHAR(20) DEFAULT 'local'"),
+        ("submission_files", "ALTER TABLE submission_files ADD COLUMN IF NOT EXISTS storage_key VARCHAR(500)", "ALTER TABLE submission_files ADD COLUMN storage_key VARCHAR(500)"),
+        ("attachments", "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS storage_backend VARCHAR(20) DEFAULT 'local'", "ALTER TABLE attachments ADD COLUMN storage_backend VARCHAR(20) DEFAULT 'local'"),
+        ("attachments", "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS storage_key VARCHAR(500)", "ALTER TABLE attachments ADD COLUMN storage_key VARCHAR(500)"),
     ]
     for _tbl, sql, fallback in stmts:
         try:

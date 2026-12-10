@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 os.environ.setdefault("DATABASE_URL", "sqlite:///./test_pytest2.db")
 os.environ.setdefault("SECRET_KEY", "test-secret")
-os.environ.setdefault("FIRST_SUPERUSER_EMAIL", "admin2@test.local")
+os.environ.setdefault("FIRST_SUPERUSER_EMAIL", "admin@test.local")
 os.environ.setdefault("FIRST_SUPERUSER_PASSWORD", "ChangeMe123!")
 
 from fastapi.testclient import TestClient
@@ -27,7 +27,7 @@ def login(client, email, password):
 
 def test_attendance_qr_gps_and_invitations():
     with setup_client() as client:
-        ah = login(client, "admin2@test.local", "ChangeMe123!")
+        ah = login(client, "admin@test.local", "ChangeMe123!")
 
         # create two members
         r = client.post("/api/v1/auth/register", json={"full_name": "Member A", "email": "a@test.local", "password": "Password123!"})

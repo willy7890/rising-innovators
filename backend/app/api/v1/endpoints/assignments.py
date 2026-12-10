@@ -46,11 +46,13 @@ from app.services.notify import audit, create_notification
 from app.services.storage import (
     SUBMISSION_ALLOWED_EXTENSIONS,
     SUBMISSION_MAX_FILE_SIZE,
+    avatar_url_for,
     delete_local_upload,
     is_previewable_image,
     media_type_for,
     resolve_stored_file,
     save_private_upload,
+    serve_stored,
 )
 
 router = APIRouter()
@@ -215,6 +217,8 @@ def _file_out(f: SubmissionFile) -> SubmissionFileOut:
         file_name=f.file_name,
         file_type=f.file_type,
         file_size=f.file_size,
+        storage_backend=getattr(f, "storage_backend", "local") or "local",
+        storage_key=getattr(f, "storage_key", None),
         is_image=is_previewable_image(f.file_path),
         content_url=f"{base}/content",
         download_url=f"{base}/content?download=1",
@@ -231,7 +235,7 @@ def _review_item(r: SubmissionReview) -> SubmissionReviewItem:
         created_at=r.created_at,
         reviewer_id=r.reviewer_id,
         reviewer_name=reviewer.full_name if reviewer else None,
-        reviewer_avatar_url=reviewer.avatar_url if reviewer else None,
+        reviewer_avatar_url=avatar_url_for(reviewer) if reviewer else None,
     )
 
 
@@ -267,7 +271,7 @@ def _center_item(sub: Submission) -> SubmissionCenterItem:
             "id": sub.user.id,
             "full_name": sub.user.full_name,
             "email": sub.user.email,
-            "avatar_url": sub.user.avatar_url,
+            "avatar_url": avatar_url_for(sub.user),
             "roles": sub.user.role_names(),
         },
         assignment={
@@ -586,6 +590,8 @@ def upload_submission_file(
         submission_id=submission_id,
         file_name=meta["file_name"],
         file_path=meta["file_path"],
+        storage_backend=meta.get("storage_backend", "local"),
+        storage_key=meta.get("storage_key"),
         file_type=meta["file_type"],
         file_size=meta["file_size"],
         uploaded_by=current_user.id,
@@ -640,11 +646,10 @@ def get_submission_file(
     if not sf:
         raise HTTPException(status_code=404, detail="Attachment not found")
 
-    path = resolve_stored_file(sf.file_path)
-    if not path:
-        raise HTTPException(status_code=404, detail="Attachment file is missing from storage")
-
-    media = media_type_for(path, sf.file_type)
+    # Stream from permanent storage (cloud bucket in production, local disk
+    # in dev) — never from a browser URL. Missing object -> 404, not a
+    # broken-image placeholder silently hiding data loss.
+    media = media_type_for(sf.file_path, sf.file_type)
     inline_ok = media.startswith("image/") or media.startswith("video/") or media.startswith("audio/") \
         or media == "application/pdf" or media.startswith("text/")
     as_attachment = download or not inline_ok
@@ -654,10 +659,12 @@ def get_submission_file(
     disposition = "attachment" if as_attachment else "inline"
     headers = {
         "Content-Disposition": f"{disposition}; filename=\"{safe_ascii}\"; filename*=UTF-8''{encoded_name}",
-        "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private, no-store, max-age=0",
     }
-    return FileResponse(path, media_type=media, headers=headers)
+    resp = serve_stored(sf.file_path, media_type=media, filename=sf.file_name, inline=not as_attachment, extra_headers=headers)
+    if resp is None:
+        raise HTTPException(status_code=404, detail="Attachment file is missing from storage")
+    return resp
 
 
 @router.post("/submissions/{submission_id}/review", response_model=SubmissionDetailOut)

@@ -243,6 +243,8 @@ class SubmissionFileOut(BaseModel):
     file_name: str
     file_type: Optional[str] = None
     file_size: Optional[int] = None
+    storage_backend: str = "local"
+    storage_key: Optional[str] = None
     is_image: bool = False
     content_url: str
     download_url: str
@@ -468,6 +470,8 @@ class AttachmentOut(BaseModel):
     id: str
     file_name: str
     file_path: str
+    storage_backend: str = "local"
+    storage_key: Optional[str] = None
     file_type: Optional[str] = None
     file_size: Optional[int] = None
 
@@ -547,6 +551,10 @@ class NotificationOut(BaseModel):
     link: Optional[str] = None
     is_read: bool
     actor_id: Optional[str] = None
+    actor_name: Optional[str] = None
+    actor_avatar_url: Optional[str] = None
+    conversation_id: Optional[str] = None
+    source_message_id: Optional[str] = None
     created_at: datetime
 
     class Config:

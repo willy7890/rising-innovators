@@ -78,4 +78,6 @@ def on_startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "app": settings.APP_NAME}
+    # storage_backend is safe to expose (no credentials) and lets deploys
+    # verify cloud storage is actually active in production.
+    return {"status": "ok", "app": settings.APP_NAME, "storage_backend": settings.storage_backend_name}

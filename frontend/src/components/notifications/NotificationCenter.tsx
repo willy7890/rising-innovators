@@ -4,6 +4,23 @@ import { useRouter } from "next/navigation";
 import { apiFetch, API_ORIGIN, getToken } from "@/lib/api";
 import type { Notification } from "@/lib/types";
 import { Bell, X, MessageSquare, Megaphone, BookOpen, CalendarCheck, FolderGit2, CheckCircle2, ClipboardCheck } from "lucide-react";
+import { Avatar } from "@/components/ui/Avatar";
+
+/** True when the user is currently looking at this conversation. */
+function viewingConversation(conversationId?: string | null, link?: string | null): boolean {
+  if (typeof window === "undefined") return false;
+  const cid = conversationId || (link && link.includes("?c=") ? link.split("?c=")[1].split("&")[0] : null);
+  if (!cid) return false;
+  const here = new URLSearchParams(window.location.search).get("c");
+  return window.location.pathname.startsWith("/dashboard/messages") && here === cid;
+}
+
+/** Broadcast fresh message-unread totals to the shell nav badge. */
+export function emitMsgUnread(detail: { total_unread?: number; total?: number; conversations?: { conversation_id: string; unread_count: number }[] }) {
+  try {
+    window.dispatchEvent(new CustomEvent("msg-unread", { detail }));
+  } catch {}
+}
 
 type Prefs = { popup_enabled: boolean; sound_enabled: boolean; show_previews: boolean; categories: string[] | null };
 type Popup = Notification & { key: string; count?: number };
@@ -30,10 +47,21 @@ export function NotificationCenter() {
 
   const refreshCounts = useCallback(async () => {
     try { const r = await apiFetch<{count:number}>("/notifications/unread-count"); setUnread(r.count); } catch {}
+    // Keep the Messages nav badge in sync even without a live socket (poll fallback).
+    try {
+      const s = await apiFetch<{ total_unread: number; conversations: { conversation_id: string; unread_count: number }[] }>("/messages/unread-summary");
+      emitMsgUnread({ total_unread: s.total_unread, conversations: s.conversations });
+    } catch {}
   }, []);
 
   const showPopup = useCallback((n: Notification) => {
     const prefs = prefsRef.current;
+    // Never pop up for a conversation the user is already reading.
+    if (n.type === "message" && viewingConversation(n.conversation_id, n.link)) {
+      if (n.id) seenRef.current.add(n.id);
+      refreshCounts();
+      return;
+    }
     if (!prefs.popup_enabled) return;
     if (prefs.categories && prefs.categories.length && !prefs.categories.includes(n.type)) return;
     const key = n.id || `${n.type}-${n.link}-${n.created_at}`;
@@ -89,17 +117,23 @@ export function NotificationCenter() {
   // WebSocket realtime
   useEffect(() => {
     let closed = false;
+    let delay = 1000;
     const connect = () => {
       const token = getToken(); if (!token || closed) return;
       const url = `${API_ORIGIN.replace(/^http/, "ws")}/api/v1/notifications/ws?token=${encodeURIComponent(token)}`;
       const ws = new WebSocket(url); wsRef.current = ws;
+      ws.onopen = () => { delay = 1000; };
       ws.onmessage = (ev) => {
         try {
           const data = JSON.parse(ev.data);
           if (data.type === "notification" && data.notification) showPopup(data.notification);
+          else if (data.type === "unread_counts") {
+            emitMsgUnread(data);
+            refreshCounts();
+          }
         } catch {}
       };
-      ws.onclose = () => { if (!closed) retryRef.current = setTimeout(connect, 3000); };
+      ws.onclose = () => { if (!closed) { retryRef.current = setTimeout(connect, delay); delay = Math.min(delay * 2, 15000); } };
       ws.onerror = () => { try { ws.close(); } catch {} };
     };
     connect();
@@ -122,6 +156,26 @@ export function NotificationCenter() {
         const Icon = ICONS[p.type] || Bell;
         const groups: Record<string,string> = { message: "messages", announcement: "announcements", assignment: "assignments" };
         const headline = p.count && p.count > 1 ? `You have ${p.count} new ${groups[p.type] || "notifications"}.` : p.title;
+        if (p.type === "message") {
+          const senderName = p.actor_name || p.title.replace(/^New message in /, "") || "New message";
+          const newCount = p.count && p.count > 1 ? p.count : null;
+          return (
+            <div key={p.key} className="bg-surface dark:bg-neutral-900 border border-border dark:border-neutral-700 rounded-xl shadow-xl p-4 flex gap-3 animate-[slideIn_.2s_ease-out] ri-pop-in" role="status">
+              <Avatar name={senderName} src={p.actor_avatar_url} size={40} className="shrink-0" />
+              <div className="min-w-0 flex-1">
+                <p className="text-[10px] font-bold tracking-widest text-primary uppercase">New Message</p>
+                <p className="text-sm font-semibold text-ink dark:text-white truncate">{senderName}</p>
+                <p className="text-sm text-muted dark:text-neutral-300 line-clamp-2">{p.message}</p>
+                {newCount && <p className="text-xs font-medium text-primary mt-0.5">You have received {newCount} new messages.</p>}
+                <div className="flex items-center gap-3 mt-1.5">
+                  <p className="text-[11px] text-muted">{new Date(p.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p>
+                  {p.link && <button onClick={() => open(p)} className="text-xs font-semibold text-primary hover:underline">Open Conversation</button>}
+                </div>
+              </div>
+              <button onClick={() => dismiss(p.key)} className="text-muted hover:text-ink shrink-0" aria-label="Dismiss"><X size={16}/></button>
+            </div>
+          );
+        }
         return (
           <div key={p.key} className="bg-surface dark:bg-neutral-900 border border-border dark:border-neutral-700 rounded-xl shadow-xl p-4 flex gap-3 animate-[slideIn_.2s_ease-out]">
             <div className="w-9 h-9 rounded-full bg-primary-light dark:bg-primary/20 text-primary flex items-center justify-center shrink-0"><Icon size={18}/></div>
@@ -130,7 +184,7 @@ export function NotificationCenter() {
               <p className="text-sm text-muted dark:text-neutral-300 line-clamp-2">{p.message}</p>
               <p className="text-[11px] text-muted mt-1">{new Date(p.created_at).toLocaleTimeString()}</p>
               {p.link && <button onClick={() => open(p)} className="text-xs font-medium text-primary hover:underline mt-1">
-                {p.type === "message" ? "Open message" : p.type === "announcement" ? "Read announcement" : p.type === "assignment" ? "View assignment" : "View"}
+                {p.type === "announcement" ? "Read announcement" : p.type === "assignment" ? "View assignment" : "View"}
               </button>}
             </div>
             <button onClick={() => dismiss(p.key)} className="text-muted hover:text-ink shrink-0" aria-label="Dismiss"><X size={16}/></button>

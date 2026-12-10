@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from datetime import datetime, timezone
 from app.schemas.user import UserOut
 from app.services.notify import audit
+from app.services.storage import avatar_url_for
 
 router = APIRouter()
 
@@ -37,7 +38,7 @@ def _user_to_out(user: User) -> UserOut:
         is_active=user.is_active,
         is_verified=user.is_verified,
         is_approved=user.is_approved,
-        avatar_url=user.avatar_url,
+        avatar_url=avatar_url_for(user),
         roles=user.role_names(),
         created_at=user.created_at,
         last_login_at=user.last_login_at,

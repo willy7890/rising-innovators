@@ -189,42 +189,108 @@ function MessagesContent() {
     setMsgMenuFor(m.id);
   };
 
-  // WS connect (realtime + typing), poll fallback
+  // Explicitly mark a conversation read — only when the user is actually
+  // viewing it (visible tab + open conversation), never on mere receipt.
+  const lastReadMarkRef = useRef<Record<string, number>>({});
+  const markRead = useCallback(async (convId: string) => {
+    if (document.visibilityState !== "visible") return;
+    const now = Date.now();
+    if (now - (lastReadMarkRef.current[convId] || 0) < 1500) return;
+    lastReadMarkRef.current[convId] = now;
+    try {
+      const r = await apiFetch<{ total_unread: number; conversations: { conversation_id: string; unread_count: number }[] }>(`/messages/conversations/${convId}/read`, { method: "POST", body: JSON.stringify({}) });
+      setConversations(prev => prev.map(c => c.id === convId ? { ...c, unread_count: 0 } : c));
+      window.dispatchEvent(new CustomEvent("msg-unread", { detail: { total_unread: r.total_unread, conversations: r.conversations } }));
+    } catch {}
+  }, []);
+
+  // WS connect (realtime + typing + unread sync) with automatic reconnection
+  // (exponential backoff) and a resync on every (re)connect. If the socket
+  // is down, the polling fallback below keeps conversations/messages fresh.
   useEffect(() => {
-    const token = getToken(); if (!token) return;
-    const ws = new WebSocket(`${API_ORIGIN.replace(/^http/,"ws")}/api/v1/messages/ws?token=${encodeURIComponent(token)}`);
-    wsRef.current = ws;
-    ws.onmessage = (ev) => {
-      try {
-        const d = JSON.parse(ev.data);
-        const belongsHere = !d.conversation_id || !selectedIdRef.current || d.conversation_id === selectedIdRef.current;
-        if (d.type === "message" && d.message) {
-          if (belongsHere) setMessages(prev => prev.some(m=>m.id===d.message.id) ? prev.map(m=>m.id===d.message.id?d.message:m) : [...prev, d.message]);
-          loadConversations();
-        } else if ((d.type === "message_edited" || d.type === "message_updated") && d.message) {
-          if (belongsHere) setMessages(prev => prev.map(m=>m.id===d.message.id ? d.message : m));
-          loadConversations();
-        } else if (d.type === "message_deleted") {
-          const mid = d.message_id || d.message?.id;
-          if (belongsHere && mid) setMessages(prev => prev.filter(m=>m.id!==mid));
-          loadConversations();
-        } else if (d.type === "typing") {
-          setTypingUsers(prev => d.typing ? [...new Set([...prev, d.user_id])] : prev.filter(u=>u!==d.user_id));
-          if (d.typing) setTimeout(()=>setTypingUsers(prev=>prev.filter(u=>u!==d.user_id)), 3000);
+    if (!getToken()) return;
+    let closed = false;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    let delay = 1000;
+    const connect = () => {
+      if (closed) return;
+      // Fresh token per attempt: near-expiry tokens must not wedge reconnection.
+      const token = getToken(); if (!token) { retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 15000); return; }
+      const ws = new WebSocket(`${API_ORIGIN.replace(/^http/,"ws")}/api/v1/messages/ws?token=${encodeURIComponent(token)}`);
+      wsRef.current = ws;
+      ws.onopen = () => {
+        delay = 1000;
+        loadConversations();
+        if (selectedIdRef.current) {
+          const cid = selectedIdRef.current;
+          apiFetch<Message[]>(`/messages/conversations/${cid}/messages?limit=100`).then(raw => {
+            setMessages(prev => {
+              const serverIds = new Set(raw.map(m => m.id));
+              return [...raw, ...prev.filter(m => !serverIds.has(m.id))].sort((x, y) => new Date(x.created_at).getTime() - new Date(y.created_at).getTime());
+            });
+          }).catch(()=>{});
         }
-      } catch {}
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const d = JSON.parse(ev.data);
+          const belongsHere = !d.conversation_id || !selectedIdRef.current || d.conversation_id === selectedIdRef.current;
+          if (d.type === "message" && d.message) {
+            if (belongsHere) setMessages(prev => prev.some(m=>m.id===d.message.id) ? prev.map(m=>m.id===d.message.id?d.message:m) : [...prev, d.message]);
+            if (belongsHere && d.message.sender_id !== user?.id) markRead(d.conversation_id);
+            loadConversations();
+          } else if (d.type === "unread_counts") {
+            const byId = new Map<string, number>((d.conversations || []).map((c: any) => [c.conversation_id, c.unread_count]));
+            setConversations(prev => prev.map(c => byId.has(c.id) ? { ...c, unread_count: byId.get(c.id) || 0 } : (selectedIdRef.current === c.id ? c : { ...c, unread_count: c.id === d.conversation_id ? (typeof d.unread_count === "number" ? d.unread_count : c.unread_count || 0) : c.unread_count })));
+            window.dispatchEvent(new CustomEvent("msg-unread", { detail: d }));
+            if (d.conversation_id && d.conversation_id === selectedIdRef.current && document.visibilityState === "visible") markRead(d.conversation_id);
+          } else if ((d.type === "message_edited" || d.type === "message_updated") && d.message) {
+            if (belongsHere) setMessages(prev => prev.map(m=>m.id===d.message.id ? d.message : m));
+            loadConversations();
+          } else if (d.type === "message_deleted") {
+            const mid = d.message_id || d.message?.id;
+            if (belongsHere && mid) setMessages(prev => prev.filter(m=>m.id!==mid));
+            loadConversations();
+          } else if (d.type === "typing") {
+            setTypingUsers(prev => d.typing ? [...new Set([...prev, d.user_id])] : prev.filter(u=>u!==d.user_id));
+            if (d.typing) setTimeout(()=>setTypingUsers(prev=>prev.filter(u=>u!==d.user_id)), 3000);
+          }
+        } catch {}
+      };
+      ws.onclose = () => {
+        if (closed) return;
+        retry = setTimeout(connect, delay);
+        delay = Math.min(delay * 2, 15000);
+      };
+      ws.onerror = () => { try { ws.close(); } catch {} };
     };
-    return () => { try{ws.close();}catch{} };
+    connect();
+    return () => { closed = true; if (retry) clearTimeout(retry); try { wsRef.current?.close(); } catch {} };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadConversations]);
+
+  // Polling fallback: refresh the conversation list (unread badges) while
+  // this page is open; guarantees updates even if WebSockets are unavailable.
+  useEffect(() => {
+    const t = setInterval(() => { if (document.visibilityState === "visible") loadConversations(); }, 20000);
+    return () => clearInterval(t);
   }, [loadConversations]);
 
   useEffect(() => {
     if (!selected) return;
     setEditing(null); setEditText(""); setMsgMenuFor(null); setDeleteTarget(null); setReplyTo(null);
     setUnseen(0); nearBottomRef.current = true; setNearBottom(true);
-    setMsgLoading(true); loadMessages(selected.id).finally(()=>setMsgLoading(false));
-    const t = setInterval(() => loadMessages(selected.id), 6000);
-    return () => clearInterval(t);
-  }, [selected?.id, loadMessages]);
+    setMsgLoading(true);
+    loadMessages(selected.id).finally(() => {
+      setMsgLoading(false);
+      // Opening + viewing this conversation marks it read (explicit, visible only).
+      markRead(selected.id);
+    });
+    const onVis = () => { if (document.visibilityState === "visible") markRead(selected.id); };
+    document.addEventListener("visibilitychange", onVis);
+    const t = setInterval(() => { if (document.visibilityState === "visible") loadMessages(selected.id).then(() => markRead(selected.id)); }, 6000);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
+  }, [selected?.id, loadMessages, markRead]);
 
   const onTextChange = (v: string) => {
     setText(v);

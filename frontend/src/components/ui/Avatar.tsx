@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { fileUrl } from "@/lib/api";
 
 type Props = {
@@ -20,12 +21,16 @@ function initials(name?: string | null) {
 export function Avatar({ name, src, size = 40, className = "" }: Props) {
   const url = src ? fileUrl(src) : "";
   const style = { width: size, height: size };
-  if (url) {
+  const [broken, setBroken] = useState(false);
+  useEffect(() => { setBroken(false); }, [url]);
+  if (url && !broken) {
     return (
+      // eslint-disable-next-line @next/next/no-img-element
       <img
         src={url}
         alt={name || "Avatar"}
         style={style}
+        onError={() => setBroken(true)}
         className={`rounded-full object-cover border border-border bg-gray-100 ${className}`}
       />
     );

@@ -1,7 +1,7 @@
 import os, io
 os.environ.setdefault("DATABASE_URL", "sqlite:///./test_pytest_msg_edit.db")
 os.environ.setdefault("SECRET_KEY", "test-secret-msg-edit")
-os.environ.setdefault("FIRST_SUPERUSER_EMAIL", "admin4@test.local")
+os.environ.setdefault("FIRST_SUPERUSER_EMAIL", "admin@test.local")
 os.environ.setdefault("FIRST_SUPERUSER_PASSWORD", "ChangeMe123!")
 from fastapi.testclient import TestClient
 
@@ -21,14 +21,14 @@ def login(c, email, pw="Password123!"):
 
 def test_edit_and_delete_own_messages_with_security_and_realtime():
     with setup() as client:
-        ah = login(client, "admin4@test.local", "ChangeMe123!")
+        ah = login(client, "admin@test.local", "ChangeMe123!")
         for name, email in [("Sender A", "ma@test.local"), ("Other B", "mb@test.local"), ("Outsider C", "mc@test.local")]:
             r = client.post("/api/v1/auth/register", json={"full_name": name, "email": email, "password": "Password123!"})
             assert r.status_code == 200, r.text
         users = client.get("/api/v1/users", headers=ah).json()
         by = {u["email"]: u for u in users}
         for u in by.values():
-            if u["email"].endswith("@test.local") and "admin4" not in u["email"]:
+            if u["email"].endswith("@test.local") and "admin@test.local" not in u["email"]:
                 client.patch(f"/api/v1/users/{u['id']}", json={"is_approved": True, "is_verified": True}, headers=ah)
         a_h, b_h, c_h = login(client, "ma@test.local"), login(client, "mb@test.local"), login(client, "mc@test.local")
         a, b, c = by["ma@test.local"], by["mb@test.local"], by["mc@test.local"]
@@ -70,6 +70,7 @@ def test_edit_and_delete_own_messages_with_security_and_realtime():
         mid2 = r.json()["id"]
         tok_b = b_h["Authorization"].split()[1]
         with client.websocket_connect(f"/api/v1/messages/ws?token={tok_b}") as ws:
+            assert ws.receive_json()["type"] == "unread_counts"  # initial sync on connect
             r = client.patch(f"/api/v1/messages/messages/{mid2}", json={"content": "second msg edited"}, headers=a_h)
             assert r.status_code == 200, r.text
             ev = ws.receive_json()

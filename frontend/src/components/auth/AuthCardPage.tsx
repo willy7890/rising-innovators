@@ -50,13 +50,13 @@ export function AuthCardPage({ eyebrow, title, subtitle, children }: Props) {
           <BrandLockup
             twoLine
             markClassName="h-11 w-11 shadow-lg shadow-green-900/30"
-            nameClassName="font-display font-extrabold text-[15px]"
+            nameClassName="font-display font-semibold text-[15px]"
             subClassName="text-[10px] font-bold tracking-[0.38em] uppercase text-primary"
           />
         </div>
 
-        <p className="text-[11px] font-extrabold tracking-[0.24em] uppercase text-primary mb-2">{eyebrow}</p>
-        <h1 className="font-display text-[26px] leading-tight font-extrabold tracking-tight">{title}</h1>
+        <p className="text-[11px] font-bold tracking-[0.24em] uppercase text-primary mb-2">{eyebrow}</p>
+        <h1 className="font-display text-[26px] leading-tight font-medium tracking-tight">{title}</h1>
         {subtitle && <p className="text-sm text-muted leading-relaxed mt-2">{subtitle}</p>}
 
         <div className="mt-6">{children}</div>

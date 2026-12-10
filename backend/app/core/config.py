@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     # https://rising-innovators-git-<branch>-<team>.vercel.app). Set to "" to disable.
     CORS_ORIGIN_REGEX: str = r"https://rising-innovators.*\.vercel\.app"
 
+    # "s3" = permanent cloud object storage (AWS S3 or any S3-compatible
+    # store such as Cloudflare R2 / MinIO via S3_ENDPOINT_URL). REQUIRED in
+    # production (Render): the local filesystem is ephemeral there, so files
+    # saved to ./uploads disappear on redeploy/instance replacement.
+    # "local" is for development/tests only.
     STORAGE_BACKEND: str = "local"  # local or s3
     LOCAL_STORAGE_PATH: str = "./uploads"
     # Private files are NOT exposed by the public /uploads static mount. They are
@@ -30,9 +35,18 @@ class Settings(BaseSettings):
 
     S3_BUCKET: str = ""
     S3_REGION: str = ""
-    S3_ENDPOINT_URL: str = ""
+    S3_ENDPOINT_URL: str = ""  # e.g. https://<account-id>.r2.cloudflarestorage.com for Cloudflare R2
     S3_ACCESS_KEY_ID: str = ""
     S3_SECRET_ACCESS_KEY: str = ""
+    S3_PREFIX: str = ""  # optional key prefix inside the bucket, e.g. "rising-innovators/"
+
+    @property
+    def storage_backend_name(self) -> str:
+        return (self.STORAGE_BACKEND or "local").strip().lower()
+
+    @property
+    def storage_is_cloud(self) -> bool:
+        return self.storage_backend_name == "s3"
 
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587

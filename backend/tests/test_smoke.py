@@ -64,7 +64,7 @@ def test_core_workflow():
         sub_id = r.json()["id"]
         r = client.post(f"/api/v1/assignments/submissions/{sub_id}/review", json={"status": "approved", "score": 90, "feedback": "ok", "scores": []}, headers=ah)
         assert r.status_code == 200
-        assert r.json()["status"] == "approved"
+        assert r.json()["status"] == "accepted"  # canonical status (approved is a legacy alias)
 
         # Project
         r = client.post("/api/v1/projects/", json={"name": "Proj", "description": "d", "visibility": "public", "status": "active"}, headers=mh)
@@ -87,7 +87,7 @@ def test_core_workflow():
         assert r.json()["avatar_url"]
 
         # Avatar: replace
-        r = client.post("/api/v1/users/me/avatar", headers=mh, files={"file": ("pic2.webp", b"RIFF" + b"0" * 120, "image/webp")})
+        r = client.post("/api/v1/users/me/avatar", headers=mh, files={"file": ("pic2.webp", b"RIFF" + b"\x00\x00\x00\x00WEBP" + b"0" * 120, "image/webp")})
         assert r.status_code == 200
         assert r.json()["avatar_url"].endswith(".webp")
 

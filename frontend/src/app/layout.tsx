@@ -1,25 +1,27 @@
 import type { Metadata, Viewport } from "next";
-import { Inter, Plus_Jakarta_Sans } from "next/font/google";
+import { Inter, Lora } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "@/context/AuthContext";
 import { ThemeProvider } from "@/context/ThemeContext";
 
-// Primary font for the whole app (headings, body, navigation, chat).
-// next/font self-hosts the files, preloads them, and applies metric-matched
-// fallbacks (adjustFontFallback) so text does not shift while fonts load.
-const jakarta = Plus_Jakarta_Sans({
+// Premium editorial serif for headings/display/welcome text (font-display,
+// font-serif). next/font self-hosts the files, preloads them, and applies
+// metric-matched fallbacks (adjustFontFallback) so text does not shift
+// while fonts load.
+const serif = Lora({
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
-  variable: "--font-jakarta",
+  weight: ["400", "500", "600"],
+  variable: "--font-serif",
   display: "swap",
-  fallback: ["system-ui", "-apple-system", "Segoe UI", "Roboto", "Arial", "sans-serif"],
+  fallback: ["Georgia", "'Times New Roman'", "serif"],
   adjustFontFallback: true,
 });
 
-// Dense-UI font for tables, forms, labels and dashboards (font-ui).
+// Primary UI/body font for navigation, buttons, forms, chat and tables
+// (font-sans / font-ui). Only the weights the interface actually uses.
 const inter = Inter({
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
+  weight: ["400", "500", "600", "700"],
   variable: "--font-inter",
   display: "swap",
   fallback: ["system-ui", "-apple-system", "Segoe UI", "Roboto", "Arial", "sans-serif"],
@@ -47,7 +49,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${jakarta.variable} ${inter.variable}`}>
+    <html lang="en" className={`${serif.variable} ${inter.variable}`}>
       <head>
         <link rel="manifest" href="/manifest.webmanifest" />
       </head>

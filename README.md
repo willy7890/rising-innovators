@@ -8,7 +8,7 @@ Rising Innovators Hub is a full-stack community platform for innovators and deve
 - **Backend:** FastAPI, SQLAlchemy, Alembic, Pydantic, JWT auth
 - **Database:** PostgreSQL (Postgres.app supported on macOS)
 - **Realtime:** WebSockets (FastAPI)
-- **Storage:** Local uploads (S3-compatible config supported via env)
+- **Storage:** Permanent S3-compatible cloud object storage in production (`STORAGE_BACKEND=s3`; AWS S3 or Cloudflare R2 via `S3_ENDPOINT_URL`). Local disk (`STORAGE_BACKEND=local`) is development-only — Render's filesystem is ephemeral, so production uploads must never go there.
 
 ## Repository Structure
 
@@ -141,7 +141,14 @@ Frontend: http://localhost:3000
 
 ### F. Messaging
 - Member starts direct conversation in `/dashboard/messages`.
-- Messages stored in DB; UI polls for updates; WebSocket endpoint available at `/api/v1/messages/ws?token=...`.
+- Messages stored in PostgreSQL; WebSockets (`/api/v1/messages/ws`, `/api/v1/notifications/ws`, both token-authenticated with automatic frontend reconnection + polling fallback) push new messages, `NEW MESSAGE` popups (sender name/avatar, preview, unread count, time, Open Conversation), and per-conversation/total unread counts.
+- Unread state is explicit: `GET /api/v1/messages/unread-summary` reports counts; `POST /api/v1/messages/conversations/{id}/read` clears one conversation (called by the UI only while that conversation is open and visible — fetching/polling never marks messages read).
+
+### G. Permanent image/file storage
+- Production (`STORAGE_BACKEND=s3`): every upload (assignment submissions, chat media, avatars, group pictures) is written to a **private** S3-compatible bucket; PostgreSQL stores the permanent reference (`s3/<key>`, `storage_backend`, `storage_key`) on `submission_files` / `attachments`, and `users.avatar_url` / `conversations.group_avatar_url` hold the avatar references.
+- Bytes are only served through authorization-checked endpoints (submission content: owner/staff; chat attachments: uploader/conversation members) streaming from the bucket, so images survive browser close, logout, backend restarts and redeploys. Avatars/group pictures stream via `GET /api/v1/users/{id}/avatar` and `GET /api/v1/files/content/{key}`.
+- Migrate pre-existing local uploads once after configuring the bucket: `cd backend && python ../scripts/migrate_uploads_to_s3.py --dry-run` then without `--dry-run`.
+- Required Render env vars: `STORAGE_BACKEND=s3`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and `S3_ENDPOINT_URL` (Cloudflare R2/MinIO only; leave empty for AWS S3). `GET /health` reports `storage_backend` so a deploy can be verified. Never expose these credentials to the frontend.
 
 ## Migrations (Alembic)
 

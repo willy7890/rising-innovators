@@ -16,7 +16,8 @@ from app.schemas.entities import (ConversationCreate, ConversationOut, MessageCr
     MemberIdsRequest, MessageEdit, ReactionRequest, ForwardRequest, MemberSettingsRequest, ReactionOut)
 from app.services.notify import audit, create_notification, push_notification
 from app.services.realtime import chat_manager, notification_manager
-from app.services.storage import save_upload, CHAT_IMAGE_EXTENSIONS, CHAT_VIDEO_EXTENSIONS, CHAT_AUDIO_EXTENSIONS, CHAT_DOC_EXTENSIONS, MAX_CHAT_MEDIA_SIZE
+from app.services.storage import save_upload, serve_stored, avatar_url_for, public_url_for_stored, CHAT_IMAGE_EXTENSIONS, CHAT_VIDEO_EXTENSIONS, CHAT_AUDIO_EXTENSIONS, CHAT_DOC_EXTENSIONS, MAX_CHAT_MEDIA_SIZE
+from app.models.notification import Notification
 
 router = APIRouter()
 
@@ -25,8 +26,93 @@ def _user(db, uid):
 
 def _member_out(db, m: ConversationMember):
     u = _user(db, m.user_id)
-    return {"user_id": m.user_id, "full_name": u.full_name if u else None, "avatar_url": getattr(u, "avatar_url", None) if u else None,
+    return {"user_id": m.user_id, "full_name": u.full_name if u else None, "avatar_url": avatar_url_for(u) if u else None,
             "is_admin": bool(getattr(m, "is_admin", False)), "is_online": m.user_id in chat_manager.active}
+
+
+def _unread_count(db, conversation_id: str, user_id: str) -> int:
+    """Unread = others' non-deleted messages after the member's last_read_at."""
+    mem = db.query(ConversationMember).filter(
+        ConversationMember.conversation_id == conversation_id,
+        ConversationMember.user_id == user_id,
+    ).first()
+    if not mem:
+        return 0
+    q = db.query(Message).filter(
+        Message.conversation_id == conversation_id,
+        Message.sender_id != user_id,
+        Message.is_deleted == False,  # noqa: E712
+    )
+    if mem.last_read_at:
+        lr = mem.last_read_at
+        if lr.tzinfo is None:
+            lr = lr.replace(tzinfo=timezone.utc)
+        q = q.filter(Message.created_at > lr)
+    return q.count()
+
+
+def _unread_summary(db, user_id: str) -> dict:
+    """Per-conversation + total unread counts for one user (DB is truth)."""
+    convs = (
+        db.query(Conversation)
+        .join(ConversationMember, ConversationMember.conversation_id == Conversation.id)
+        .filter(ConversationMember.user_id == user_id)
+        .all()
+    )
+    rows = []
+    total = 0
+    for c in convs:
+        mem = next((m for m in c.members if m.user_id == user_id), None)
+        if mem and getattr(mem, "archived", False):
+            continue
+        n = _unread_count(db, c.id, user_id)
+        if n <= 0:
+            continue
+        total += n
+        unread_q = db.query(Message).filter(
+            Message.conversation_id == c.id, Message.sender_id != user_id, Message.is_deleted == False)  # noqa: E712
+        if mem.last_read_at:
+            lr = mem.last_read_at
+            if lr.tzinfo is None:
+                lr = lr.replace(tzinfo=timezone.utc)
+            unread_q = unread_q.filter(Message.created_at > lr)
+        last_unread = unread_q.order_by(Message.created_at.desc()).first()
+        rows.append({
+            "conversation_id": c.id,
+            "type": c.type,
+            "title": c.title,
+            "unread_count": n,
+            "last_message": last_unread.content if last_unread else None,
+            "last_message_at": last_unread.created_at if last_unread else None,
+            "sender_id": last_unread.sender_id if last_unread else None,
+        })
+    rows.sort(key=lambda r: r["last_message_at"] or r["conversation_id"], reverse=True)
+    return {"total_unread": total, "conversations": rows}
+
+
+async def _push_unread(user_id: str, conversation_id: str | None = None) -> None:
+    """Push fresh unread counts (requires no open DB session ideally; caller
+    may pass counts). Kept best-effort: clients also poll as a fallback."""
+    try:
+        from app.core.database import SessionLocal
+
+        db = SessionLocal()
+        try:
+            summary = _unread_summary(db, user_id)
+        finally:
+            db.close()
+        payload = {
+            "type": "unread_counts",
+            "conversation_id": conversation_id,
+            "total_unread": summary["total_unread"],
+            "conversations": [
+                {"conversation_id": r["conversation_id"], "unread_count": r["unread_count"]} for r in summary["conversations"]
+            ],
+        }
+        await chat_manager.send_to_user(user_id, payload)
+        await notification_manager.send_to_user(user_id, payload)
+    except Exception:
+        pass
 
 def _conv_out(db, c: Conversation, current_user_id: str) -> ConversationOut:
     membership = next((m for m in c.members if m.user_id == current_user_id), None)
@@ -40,7 +126,7 @@ def _conv_out(db, c: Conversation, current_user_id: str) -> ConversationOut:
         unread = db.query(Message).filter(Message.conversation_id == c.id, Message.sender_id != current_user_id, Message.is_deleted == False).count()  # noqa: E712
     last = db.query(Message).filter(Message.conversation_id == c.id, Message.is_deleted == False).order_by(Message.created_at.desc()).first()  # noqa: E712
     return ConversationOut(id=c.id, type=c.type, title=c.title, reference_id=c.reference_id, created_by=c.created_by,
-        created_at=c.created_at, group_avatar_url=getattr(c, "group_avatar_url", None), description=getattr(c, "description", None),
+        created_at=c.created_at, group_avatar_url=public_url_for_stored(getattr(c, "group_avatar_url", None)), description=getattr(c, "description", None),
         members=[_member_out(db, m) for m in c.members], unread_count=unread,
         is_muted=bool(getattr(membership, "is_muted", False)) if membership else False,
         archived=bool(getattr(membership, "archived", False)) if membership else False,
@@ -161,8 +247,79 @@ def set_member_admin(conversation_id: str, user_id: str, payload: MemberSettings
     conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
     return _conv_out(db, conv, current_user.id)
 
+@router.get("/unread-summary")
+def unread_summary(db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
+    """Total + per-conversation unread counts (nav badge, popup grouping)."""
+    return _unread_summary(db, current_user.id)
+
+
+from pydantic import BaseModel
+
+
+class _ReadRequest(BaseModel):
+    up_to_message_id: Optional[str] = None
+
+
+@router.post("/conversations/{conversation_id}/read")
+async def mark_conversation_read(conversation_id: str, payload: _ReadRequest | None = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
+    """Explicitly mark a conversation read for the current user.
+
+    Called by the UI only when the user is actually viewing the open
+    conversation — never on mere receipt/polling. Advances last_read_at to
+    the newest message (or the given message), writes read receipts, and
+    clears that conversation's message notifications.
+    """
+    mem = _is_member(db, conversation_id, current_user.id)
+    if not mem:
+        raise HTTPException(403, "Not a conversation member")
+    upto = None
+    if payload and payload.up_to_message_id:
+        upto = db.query(Message).filter(Message.id == payload.up_to_message_id, Message.conversation_id == conversation_id).first()
+    if upto is None:
+        upto = (
+            db.query(Message)
+            .filter(Message.conversation_id == conversation_id, Message.is_deleted == False)  # noqa: E712
+            .order_by(Message.created_at.desc())
+            .first()
+        )
+    now = datetime.now(timezone.utc)
+    if upto is not None:
+        upto_at = upto.created_at
+        if upto_at.tzinfo is None:
+            upto_at = upto_at.replace(tzinfo=timezone.utc)
+        mem.last_read_at = max(now, upto_at) if mem.last_read_at is None else max(
+            mem.last_read_at if mem.last_read_at.tzinfo else mem.last_read_at.replace(tzinfo=timezone.utc), upto_at
+        )
+        # Read receipts for others' messages up to this point (bounded).
+        unread_msgs = (
+            db.query(Message)
+            .filter(Message.conversation_id == conversation_id, Message.sender_id != current_user.id,
+                    Message.is_deleted == False, Message.created_at <= upto_at)  # noqa: E712
+            .order_by(Message.created_at.asc())
+            .limit(500)
+            .all()
+        )
+        for m in unread_msgs:
+            exists = db.query(MessageReadReceipt).filter(MessageReadReceipt.message_id == m.id, MessageReadReceipt.user_id == current_user.id).first()
+            if not exists:
+                db.add(MessageReadReceipt(message_id=m.id, user_id=current_user.id, read_at=now))
+    else:
+        mem.last_read_at = now
+    # Clear this conversation's message notifications for the user.
+    db.query(Notification).filter(
+        Notification.user_id == current_user.id,
+        Notification.conversation_id == conversation_id,
+        Notification.type == "message",
+        Notification.is_read == False,  # noqa: E712
+    ).update({"is_read": True, "read_at": now})
+    db.commit()
+    summary = _unread_summary(db, current_user.id)
+    await _push_unread(current_user.id, conversation_id)
+    return {"unread_count": 0, "total_unread": summary["total_unread"], "conversations": summary["conversations"]}
+
+
 @router.get("/conversations/{conversation_id}/messages", response_model=List[MessageOut])
-def list_messages(conversation_id: str, limit: int = 100, q: Optional[str] = None, before: Optional[str] = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
+def list_messages(conversation_id: str, limit: int = 100, q: Optional[str] = None, before: Optional[str] = None, mark_read: bool = False, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
     membership = _is_member(db, conversation_id, current_user.id)
     if not membership: raise HTTPException(403, "Not a conversation member")
     query = db.query(Message).filter(Message.conversation_id == conversation_id)
@@ -174,18 +331,20 @@ def list_messages(conversation_id: str, limit: int = 100, q: Optional[str] = Non
         except Exception:
             pass
     msgs = list(reversed(query.order_by(Message.created_at.desc()).limit(limit).all()))
-    if not before:
+    # Fetching messages must NOT mark them read: unread state only clears via
+    # the explicit POST /conversations/{id}/read when the user actually views
+    # the conversation. `mark_read=true` is kept for older clients.
+    if mark_read and not before:
         membership.last_read_at = datetime.now(timezone.utc)
-    # read receipts for others' messages
-    try:
-        for m in msgs:
-            if m.sender_id != current_user.id and not m.is_deleted:
-                exists = db.query(MessageReadReceipt).filter(MessageReadReceipt.message_id == m.id, MessageReadReceipt.user_id == current_user.id).first()
-                if not exists:
-                    db.add(MessageReadReceipt(message_id=m.id, user_id=current_user.id, read_at=datetime.now(timezone.utc)))
-    except Exception:
-        pass
-    db.commit()
+        try:
+            for m in msgs:
+                if m.sender_id != current_user.id and not m.is_deleted:
+                    exists = db.query(MessageReadReceipt).filter(MessageReadReceipt.message_id == m.id, MessageReadReceipt.user_id == current_user.id).first()
+                    if not exists:
+                        db.add(MessageReadReceipt(message_id=m.id, user_id=current_user.id, read_at=datetime.now(timezone.utc)))
+        except Exception:
+            pass
+        db.commit()
     return [_msg_out(db, m) for m in msgs]
 
 @router.post("/attachments/upload")
@@ -204,9 +363,11 @@ def upload_message_attachment(conversation_id: str = Form(...), file: UploadFile
         file.filename = (file.filename or "voice.webm")
         if "." not in file.filename: file.filename += ".webm"
     meta = save_upload(file, folder=f"chat/{conversation_id}", allowed_extensions=allowed, max_size=MAX_CHAT_MEDIA_SIZE)
-    att = MessageAttachment(message_id=None, uploaded_by=current_user.id, file_name=meta["file_name"], file_path=meta["file_path"], file_type=meta["file_type"], file_size=meta["file_size"])
+    att = MessageAttachment(message_id=None, uploaded_by=current_user.id, file_name=meta["file_name"], file_path=meta["file_path"],
+                            storage_backend=meta.get("storage_backend", "local"), storage_key=meta.get("storage_key"),
+                            file_type=meta["file_type"], file_size=meta["file_size"])
     db.add(att); db.commit(); db.refresh(att)
-    return {"id": att.id, "file_name": att.file_name, "file_path": att.file_path, "file_type": att.file_type, "file_size": att.file_size, "kind": kind}
+    return {"id": att.id, "file_name": att.file_name, "file_path": att.file_path, "storage_backend": att.storage_backend, "storage_key": att.storage_key, "file_type": att.file_type, "file_size": att.file_size, "kind": kind}
 
 def _resolve_user(request: Request, token: Optional[str], db: Session) -> User:
     raw = None
@@ -240,18 +401,18 @@ def download_attachment(attachment_id: str, request: Request, token: Optional[st
         msg = db.query(Message).filter(Message.id == att.message_id).first()
         if msg and _is_member(db, msg.conversation_id, current_user.id): allowed = True
     if not allowed: raise HTTPException(403, "Not allowed to access this attachment")
-    if not att.file_path or not att.file_path.startswith("/uploads/"): raise HTTPException(404, "File not found")
-    rel = att.file_path[len("/uploads/"):]
-    dest = os.path.abspath(os.path.join(settings.uploads_dir, rel))
-    if not dest.startswith(os.path.abspath(settings.uploads_dir) + os.sep) or not os.path.exists(dest):
-        raise HTTPException(404, "File not found")
+    if not att.file_path: raise HTTPException(404, "File not found")
+    # Stream from permanent storage (cloud bucket in production, local disk
+    # in dev) with Range passthrough so audio/video seeking works either way.
     _ext_media = {".webm": "audio/webm", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".mp4": "video/mp4", ".mov": "video/quicktime", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".pdf": "application/pdf"}
     _ext = ("." + att.file_name.rsplit(".", 1)[-1].lower()) if "." in (att.file_name or "") else ""
     _media = att.file_type if (att.file_type and att.file_type != "application/octet-stream") else _ext_media.get(_ext, att.file_type or "application/octet-stream")
     inline = _media.startswith(("image/", "video/", "audio/"))
-    return FileResponse(dest, media_type=_media,
-        filename=att.file_name if not inline else None,
-        headers={"Content-Disposition": ("inline" if inline else "attachment") + f'; filename="{att.file_name}"'})
+    resp = serve_stored(att.file_path, media_type=_media, filename=att.file_name, inline=inline,
+                        range_header=request.headers.get("range"))
+    if resp is None:
+        raise HTTPException(404, "File not found")
+    return resp
 
 @router.post("/conversations/{conversation_id}/messages", response_model=MessageOut)
 async def send_message(conversation_id: str, payload: MessageCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
@@ -281,17 +442,39 @@ async def send_message(conversation_id: str, payload: MessageCreate, db: Session
             if m.user_id != current_user.id:
                 preview = content[:80] if content else f"Sent a {msg_type}"
                 n = create_notification(db, user_id=m.user_id, type="message", title=f"New message in {conv.title or current_user.full_name}",
-                    message=f"{current_user.full_name}: {preview}", link=f"/dashboard/messages?c={conversation_id}", actor_id=current_user.id)
+                    message=f"{current_user.full_name}: {preview}", link=f"/dashboard/messages?c={conversation_id}", actor_id=current_user.id,
+                    conversation_id=conversation_id, source_message_id=msg.id)
                 notifs.append((m.user_id, n))
     db.commit(); db.refresh(msg)
     msg = db.query(Message).filter(Message.id == msg.id).first()
     out = _msg_out(db, msg)
     if conv:
-        ws_payload = {"type": "message", "conversation_id": conversation_id, "message": out.model_dump(mode='json')}
+        sender_info = {"id": current_user.id, "full_name": current_user.full_name, "avatar_url": avatar_url_for(current_user)}
         for m in conv.members:
+            unread_for_member = _unread_count(db, conversation_id, m.user_id)
+            summary_for_member = _unread_summary(db, m.user_id)
+            ws_payload = {
+                "type": "message", "conversation_id": conversation_id,
+                "message": out.model_dump(mode='json'),
+                "sender": sender_info,
+                "unread_count": unread_for_member,
+                "total_unread": summary_for_member["total_unread"],
+            }
             await chat_manager.send_to_user(m.user_id, ws_payload)
+            # Unread-count event on both sockets so nav badges + popups update
+            # even when the user is not on the messages page. Recipients only:
+            # the sender's own counts did not change (still sent, harmless).
+            unread_payload = {
+                "type": "unread_counts", "conversation_id": conversation_id,
+                "unread_count": unread_for_member, "total_unread": summary_for_member["total_unread"],
+                "conversations": [{"conversation_id": r["conversation_id"], "unread_count": r["unread_count"]} for r in summary_for_member["conversations"]],
+                "sender": sender_info,
+            }
+            await notification_manager.send_to_user(m.user_id, unread_payload)
         for uid, n in notifs:
-            await push_notification(uid, type="message", title=n.title, message=n.message, link=n.link, actor_id=current_user.id, notif_id=n.id, created_at=n.created_at)
+            await push_notification(uid, type="message", title=n.title, message=n.message, link=n.link, actor_id=current_user.id, notif_id=n.id, created_at=n.created_at,
+                                    conversation_id=conversation_id, source_message_id=msg.id,
+                                    actor_name=current_user.full_name, actor_avatar_url=avatar_url_for(current_user))
     return out
 
 def _require_own_message(db, message_id, current_user, action: str) -> Message:
@@ -373,9 +556,32 @@ async def forward_message(message_id: str, payload: ForwardRequest, db: Session 
     msg = Message(conversation_id=payload.conversation_id, sender_id=current_user.id, content=src.content, message_type=src.message_type)
     db.add(msg); db.flush()
     for att in src.attachments:
-        db.add(MessageAttachment(message_id=msg.id, uploaded_by=current_user.id, file_name=att.file_name, file_path=att.file_path, file_type=att.file_type, file_size=att.file_size))
+        db.add(MessageAttachment(message_id=msg.id, uploaded_by=current_user.id, file_name=att.file_name, file_path=att.file_path,
+                                 storage_backend=getattr(att, "storage_backend", "local") or "local", storage_key=getattr(att, "storage_key", None),
+                                 file_type=att.file_type, file_size=att.file_size))
+    # Notify target conversation members like a normal send.
+    target = db.query(Conversation).filter(Conversation.id == payload.conversation_id).first()
+    notifs = []
+    if target:
+        for m in target.members:
+            if m.user_id != current_user.id:
+                preview = (src.content or "")[:80] or f"Sent a {src.message_type}"
+                n = create_notification(db, user_id=m.user_id, type="message", title=f"New message in {target.title or current_user.full_name}",
+                    message=f"{current_user.full_name}: {preview}", link=f"/dashboard/messages?c={payload.conversation_id}", actor_id=current_user.id,
+                    conversation_id=payload.conversation_id, source_message_id=msg.id)
+                notifs.append((m.user_id, n))
     db.commit(); db.refresh(msg)
-    return _msg_out(db, msg)
+    msg = db.query(Message).filter(Message.id == msg.id).first()
+    out = _msg_out(db, msg)
+    if target:
+        sender_info = {"id": current_user.id, "full_name": current_user.full_name, "avatar_url": avatar_url_for(current_user)}
+        await chat_manager.broadcast([m.user_id for m in target.members], {"type": "message", "conversation_id": payload.conversation_id, "message": out.model_dump(mode='json'), "sender": sender_info})
+        for uid, n in notifs:
+            await push_notification(uid, type="message", title=n.title, message=n.message, link=n.link, actor_id=current_user.id, notif_id=n.id, created_at=n.created_at,
+                                    conversation_id=payload.conversation_id, source_message_id=msg.id,
+                                    actor_name=current_user.full_name, actor_avatar_url=avatar_url_for(current_user))
+            await _push_unread(uid, payload.conversation_id)
+    return out
 
 @router.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket, token: str = Query(...)):
@@ -383,7 +589,20 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(...)):
     if not payload or payload.get("type") != "access": await websocket.close(code=1008); return
     user_id = payload.get("sub")
     if not user_id: await websocket.close(code=1008); return
+    # Authenticate against the DB too: a valid token for a deleted/inactive
+    # account must not open a socket.
+    from app.core.database import SessionLocal
+
+    _db = SessionLocal()
+    try:
+        _u = _db.query(User).filter(User.id == user_id).first()
+        if not _u or not _u.is_active or getattr(_u, "is_deleted", False):
+            await websocket.close(code=1008); return
+    finally:
+        _db.close()
     await chat_manager.connect(user_id, websocket)
+    # Sync current unread state immediately on (re)connect.
+    await _push_unread(user_id)
     try:
         while True:
             data = await websocket.receive_text()
@@ -397,7 +616,8 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(...)):
                         db = SessionLocal()
                         try:
                             conv = db.query(Conversation).filter(Conversation.id == cid).first()
-                            member_ids = [m.user_id for m in conv.members if m.user_id != user_id] if conv else []
+                            # Only conversation members may signal typing in it.
+                            member_ids = [m.user_id for m in conv.members if m.user_id != user_id] if conv and any(m.user_id == user_id for m in conv.members) else []
                         finally: db.close()
                         for uid in member_ids:
                             await chat_manager.send_to_user(uid, {"type": "typing", "conversation_id": cid, "user_id": user_id, "typing": is_typing})

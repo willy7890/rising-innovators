@@ -2,7 +2,7 @@ import os
 
 os.environ.setdefault("DATABASE_URL", "sqlite:///./test_admin_mgmt.db")
 os.environ.setdefault("SECRET_KEY", "test-secret-admin-mgmt")
-os.environ.setdefault("FIRST_SUPERUSER_EMAIL", "super-mgmt@test.local")
+os.environ.setdefault("FIRST_SUPERUSER_EMAIL", "admin@test.local")
 os.environ.setdefault("FIRST_SUPERUSER_PASSWORD", "ChangeMe123!")
 
 from fastapi.testclient import TestClient
@@ -24,7 +24,7 @@ def test_admin_user_and_assignment_management():
 
     with TestClient(app) as client:
         # --- actors ---------------------------------------------------------
-        super_h = _login(client, "super-mgmt@test.local", "ChangeMe123!")
+        super_h = _login(client, "admin@test.local", "ChangeMe123!")
 
         for name, email in [("Member One", "m1-mgmt@test.local"), ("Member Two", "m2-mgmt@test.local"), ("Pending Pete", "pending-mgmt@test.local")]:
             r = client.post("/api/v1/auth/register", json={"full_name": name, "email": email, "password": "Password123!"})
@@ -96,7 +96,7 @@ def test_admin_user_and_assignment_management():
         assert r.json()["counts"]["submissions"] == 0
 
         # --- last-active-super-admin protection ----------------------------
-        r = client.patch(f"/api/v1/users/{by_email.get('super-mgmt@test.local', users[0])['id']}", json={"is_active": False}, headers=super_h)
+        r = client.patch(f"/api/v1/users/{by_email.get('admin@test.local', users[0])['id']}", json={"is_active": False}, headers=super_h)
         # self-deactivation is rejected regardless of role counts
         assert r.status_code == 400, r.text
 

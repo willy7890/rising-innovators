@@ -3,8 +3,9 @@
 @tailwind utilities;
 
 :root {
-  /* --font-jakarta / --font-inter are provided by next/font/google in
-     src/app/layout.tsx (self-hosted, with system fallbacks). */
+  /* --font-serif (Lora) / --font-inter (Inter) are provided by
+     next/font/google in src/app/layout.tsx (self-hosted, metric-matched
+     fallbacks). Serif = headings/display/welcome; Inter = all UI/body. */
   --primary: #108A00;
   --primary-dark: #0B6E00;
   --bg: #F7F8F7;
@@ -34,13 +35,37 @@ img, video { max-width: 100%; }
 
 body {
   @apply font-sans bg-bg text-ink antialiased;
+  line-height: 1.55;
 }
 
 @layer base {
-  /* Typographic hierarchy (utilities in components still override these). */
-  h1 { @apply font-display text-3xl font-bold tracking-tight; }
-  h2 { @apply font-display text-xl font-semibold tracking-tight; }
-  h3 { @apply font-display text-base font-semibold tracking-tight; }
+  /* Typographic hierarchy (utilities in components still override these).
+     Headings: elegant Lora serif at medium weights (no excessive bold).
+     h3 stays Inter — small section labels read better in the UI sans. */
+  h1 { @apply font-display text-[clamp(1.5rem,1.2rem+1vw,1.9rem)] font-medium leading-[1.15] tracking-[-0.01em]; }
+  h2 { @apply font-display text-xl font-medium leading-snug tracking-[-0.005em]; }
+  h3 { @apply font-sans text-base font-semibold leading-snug tracking-normal; }
+}
+
+@layer components {
+  /* Dashboard welcome greeting: large, calm Lora serif, fluid across
+     viewports so mobile never gets an oversized heading. */
+  .welcome-heading {
+    @apply font-display font-medium text-ink;
+    font-size: clamp(1.9rem, 4.5vw, 2.9rem);
+    line-height: 1.12;
+    letter-spacing: -0.01em;
+    overflow-wrap: break-word;
+    animation: greeting-in 0.45s ease-out both;
+  }
+}
+
+@keyframes greeting-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .welcome-heading { animation: none; }
 }
 
 @layer components {

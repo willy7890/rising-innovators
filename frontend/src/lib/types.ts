@@ -290,7 +290,7 @@ export type Conversation = {
   last_message?: string | null; last_message_at?: string | null;
 };
 
-export type Attachment = { id: string; file_name: string; file_path: string; file_type?: string | null; file_size?: number | null };
+export type Attachment = { id: string; file_name: string; file_path: string; storage_backend?: string; storage_key?: string | null; file_type?: string | null; file_size?: number | null };
 export type Message = {
   id: string; conversation_id: string; sender_id: string; content: string; message_type: string;
   reply_to_id?: string | null; is_edited: boolean; is_pinned?: boolean; is_deleted?: boolean; created_at: string; updated_at?: string | null;
@@ -299,4 +299,10 @@ export type Message = {
 
 export type Notification = {
   id?: string; type: string; title: string; message: string; link?: string | null; is_read: boolean; actor_id?: string | null; created_at: string;
+  actor_name?: string | null; actor_avatar_url?: string | null; conversation_id?: string | null; source_message_id?: string | null;
+};
+
+export type UnreadSummary = {
+  total_unread: number;
+  conversations: { conversation_id: string; type?: string; title?: string | null; unread_count: number; last_message?: string | null; last_message_at?: string | null; sender_id?: string | null }[];
 };

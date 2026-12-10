@@ -20,9 +20,18 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     bind = op.get_bind()
-    columns = {c["name"] for c in sa.inspect(bind).get_columns("assignments")}
+    insp = sa.inspect(bind)
+    tables = set(insp.get_table_names())
+    if "assignments" not in tables:
+        # Fresh database: the app creates the schema via create_all on
+        # startup; this migration only stamps the revision. (Guard added so
+        # `alembic upgrade head` also works on an empty DB.)
+        return
+    columns = {c["name"] for c in insp.get_columns("assignments")}
     if "category" not in columns:
         op.add_column("assignments", sa.Column("category", sa.String(100), nullable=True))
+    if "assignment_edit_history" in tables:
+        return
     op.create_table(
         "assignment_edit_history",
         sa.Column("id", sa.String(36), primary_key=True),

@@ -97,7 +97,11 @@ class SubmissionFile(Base, TimestampMixin):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
     submission_id: Mapped[str] = mapped_column(String(36), ForeignKey("submissions.id", ondelete="CASCADE"), nullable=False)
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Permanent storage reference: "s3/<key>" for cloud objects, legacy local
+    # paths ("private/...", "/uploads/...") for pre-migration rows.
     file_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    storage_backend: Mapped[str] = mapped_column(String(20), default="local", nullable=False)
+    storage_key: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     file_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     file_size: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     uploaded_by: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)

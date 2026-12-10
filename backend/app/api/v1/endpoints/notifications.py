@@ -13,6 +13,7 @@ from app.models.notification import Notification, NotificationPreference
 from app.schemas.entities import NotificationOut, AnnouncementRequest, NotificationPreferenceIn
 from app.services.notify import create_notification, push_notification
 from app.services.realtime import notification_manager
+from app.services.storage import avatar_url_for
 
 router = APIRouter()
 
@@ -26,15 +27,29 @@ def _pref(db, user_id):
         except Exception: cats = None
     return {"popup_enabled": p.popup_enabled, "sound_enabled": p.sound_enabled, "show_previews": p.show_previews, "categories": cats}
 
+def _notification_out(db, n: Notification) -> NotificationOut:
+    out = NotificationOut.model_validate(n)
+    if n.actor_id:
+        actor = db.query(User).filter(User.id == n.actor_id).first()
+        if actor:
+            out.actor_name = actor.full_name
+            out.actor_avatar_url = avatar_url_for(actor)
+    # Backfill conversation link for legacy message notifications.
+    if out.type == "message" and not out.conversation_id and n.link and "?c=" in n.link:
+        out.conversation_id = n.link.split("?c=", 1)[1].split("&")[0] or None
+    return out
+
+
 @router.get("/", response_model=List[NotificationOut])
 def list_notifications(db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
     items = db.query(Notification).filter(Notification.user_id == current_user.id).order_by(Notification.created_at.desc()).limit(200).all()
-    return [NotificationOut.model_validate(n) for n in items]
+    return [_notification_out(db, n) for n in items]
 
 @router.get("/unread-count")
 def unread_count(db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
     count = db.query(Notification).filter(Notification.user_id == current_user.id, Notification.is_read == False).count()  # noqa: E712
-    return {"count": count}
+    msg_count = db.query(Notification).filter(Notification.user_id == current_user.id, Notification.is_read == False, Notification.type == "message").count()  # noqa: E712
+    return {"count": count, "message_count": msg_count}
 
 @router.get("/counts")
 def counts(db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
@@ -113,7 +128,31 @@ async def notifications_ws(websocket: WebSocket, token: str = Query(...)):
     if not payload or payload.get("type") != "access": await websocket.close(code=1008); return
     user_id = payload.get("sub")
     if not user_id: await websocket.close(code=1008); return
+    from app.core.database import SessionLocal
+
+    _db = SessionLocal()
+    try:
+        _u = _db.query(User).filter(User.id == user_id).first()
+        if not _u or not _u.is_active or getattr(_u, "is_deleted", False):
+            await websocket.close(code=1008); return
+    finally:
+        _db.close()
     await notification_manager.connect(user_id, websocket)
+    # Immediate unread sync so badges are correct right after (re)connect.
+    try:
+        from app.api.v1.endpoints.messages import _unread_summary
+
+        _db = SessionLocal()
+        try:
+            _s = _unread_summary(_db, user_id)
+        finally:
+            _db.close()
+        await websocket.send_json({
+            "type": "unread_counts", "total_unread": _s["total_unread"],
+            "conversations": [{"conversation_id": r["conversation_id"], "unread_count": r["unread_count"]} for r in _s["conversations"]],
+        })
+    except Exception:
+        pass
     try:
         while True:
             data = await websocket.receive_text()

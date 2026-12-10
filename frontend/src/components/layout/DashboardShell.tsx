@@ -6,6 +6,7 @@ import { useAuth } from "@/context/AuthContext";
 import { Navbar } from "./Navbar";
 import { NotificationCenter } from "@/components/notifications/NotificationCenter";
 import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/api";
 import { Avatar } from "@/components/ui/Avatar";
 import { BrandLogo, BrandLockup } from "@/components/brand/BrandLogo";
 import {
@@ -49,6 +50,27 @@ export function DashboardShell({ children, title, action, flush }: { children: R
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [msgUnread, setMsgUnread] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const refresh = async () => {
+      try {
+        const s = await apiFetch<{ total_unread: number }>("/messages/unread-summary");
+        if (alive) setMsgUnread(s.total_unread || 0);
+      } catch {}
+    };
+    refresh();
+    const onEvent = (e: Event) => {
+      const d = (e as CustomEvent).detail || {};
+      if (typeof d.total_unread === "number") setMsgUnread(d.total_unread);
+      else if (typeof d.total === "number") setMsgUnread(d.total);
+      else refresh();
+    };
+    window.addEventListener("msg-unread", onEvent);
+    window.addEventListener("focus", refresh);
+    const t = setInterval(refresh, 30000); // polling fallback if WS is down
+    return () => { alive = false; window.removeEventListener("msg-unread", onEvent); window.removeEventListener("focus", refresh); clearInterval(t); };
+  }, []);
   useEffect(() => { try { setCollapsed(localStorage.getItem("sidebar_collapsed") === "1"); } catch {} }, []);
   const toggleCollapsed = () => setCollapsed(v => { const nv = !v; try { localStorage.setItem("sidebar_collapsed", nv ? "1" : "0"); } catch {} return nv; });
 
@@ -77,9 +99,14 @@ export function DashboardShell({ children, title, action, flush }: { children: R
         const Icon = item.icon;
         return (
           <Link key={item.href} href={item.href} onClick={() => setMobileOpen(false)}
-            className={`flex items-center ${rail ? "justify-center px-2" : "gap-3 px-3"} py-2 rounded-lg text-sm font-medium transition-colors ${active ? "bg-primary-light text-forest-700" : "text-muted hover:bg-black/5 dark:hover:bg-white/10 hover:text-ink"}`} title={rail ? item.label : undefined}>
+            className={`relative flex items-center ${rail ? "justify-center px-2" : "gap-3 px-3"} py-2 rounded-lg text-sm font-medium transition-colors ${active ? "bg-primary-light text-forest-700" : "text-muted hover:bg-black/5 dark:hover:bg-white/10 hover:text-ink"}`} title={rail ? item.label : undefined}>
             <Icon size={18} className="shrink-0" />
             {!rail && item.label}
+            {item.href === "/dashboard/messages" && msgUnread > 0 && (
+              rail
+                ? <span className="absolute top-0.5 right-0.5 bg-primary text-white text-[9px] font-bold rounded-full min-w-[16px] h-4 px-0.5 flex items-center justify-center" aria-label={`${msgUnread} unread messages`}>{msgUnread > 99 ? "99+" : msgUnread}</span>
+                : <span className="ml-auto bg-primary text-white text-[11px] font-bold rounded-full min-w-[20px] h-5 px-1 flex items-center justify-center" aria-label={`${msgUnread} unread messages`}>{msgUnread > 99 ? "99+" : msgUnread}</span>
+            )}
           </Link>
         );
       })}
@@ -143,7 +170,7 @@ export function DashboardShell({ children, title, action, flush }: { children: R
         <main className={`app-main${flush ? " app-main--flush" : ""}`}>
           {(title || action) && (
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-5">
-              {title && <h1 className="text-2xl font-semibold text-ink tracking-tight">{title}</h1>}
+              {title && <h1 className="font-display text-2xl sm:text-[1.7rem] font-medium leading-tight text-ink tracking-[-0.01em]">{title}</h1>}
               {action && <div>{action}</div>}
             </div>
           )}

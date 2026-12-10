@@ -7,6 +7,7 @@ import { apiFetch } from "@/lib/api";
 import Link from "next/link";
 import { Users, FolderGit2, CalendarCheck, BookOpen, FileText, MessageSquare, ArrowRight, Bell, Megaphone } from "lucide-react";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { DashboardGreeting } from "@/components/dashboard/DashboardGreeting";
 
 export default function DashboardPage() {
   const { user } = useAuth();
@@ -44,7 +45,8 @@ export default function DashboardPage() {
   ];
 
   return (
-    <DashboardShell title={`Welcome, ${user?.full_name?.split(" ")[0] || "Innovator"}`}>
+    <DashboardShell>
+      <DashboardGreeting fullName={user?.full_name} />
       <div className="space-y-6">
         {!user?.is_approved && (
           <div className="p-4 rounded-lg bg-yellow-50 border border-yellow-200 text-yellow-800 text-sm">

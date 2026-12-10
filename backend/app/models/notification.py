@@ -18,6 +18,11 @@ class Notification(Base, TimestampMixin):
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     read_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     actor_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+    # Message notifications link back to their conversation + source message
+    # so the UI can open the right chat and notifications are never duplicated
+    # for the same message (see create_notification dedupe).
+    conversation_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    source_message_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
 
 
 class AuditLog(Base, TimestampMixin):

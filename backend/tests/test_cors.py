@@ -1,7 +1,7 @@
 import os
 os.environ.setdefault("DATABASE_URL", "sqlite:///./test_pytest_cors.db")
 os.environ.setdefault("SECRET_KEY", "test-secret-cors")
-os.environ.setdefault("FIRST_SUPERUSER_EMAIL", "admin5@test.local")
+os.environ.setdefault("FIRST_SUPERUSER_EMAIL", "admin@test.local")
 os.environ.setdefault("FIRST_SUPERUSER_PASSWORD", "ChangeMe123!")
 from fastapi.testclient import TestClient
 
