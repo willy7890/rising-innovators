@@ -32,6 +32,7 @@ export type Session = {
   title: string;
   description?: string | null;
   session_type: string;
+  attendance_mode?: string; // "online" (QR/code only, no GPS) | "physical" (GPS geofence)
   location_name?: string | null;
   latitude?: number | null;
   longitude?: number | null;
@@ -42,6 +43,7 @@ export type Session = {
   qr_token?: string | null;
   qr_expires_at?: string | null;
   attendance_code?: string | null;
+  attendance_code_expires_at?: string | null;
   created_by: string;
   created_at: string;
 };
@@ -58,6 +60,15 @@ export type MemberInvitation = {
   created_at: string;
   accepted_at?: string | null;
   invite_link?: string | null;
+};
+
+export type AssignmentFile = {
+  id: string;
+  file_name: string;
+  file_type?: string | null;
+  file_size?: number | null;
+  is_image: boolean;
+  url: string;
 };
 
 export type Assignment = {
@@ -79,6 +90,7 @@ export type Assignment = {
   submission_count?: number;
   attachment_count?: number;
   review_count?: number;
+  files?: AssignmentFile[];
 };
 
 export type AssignmentListResponse = {

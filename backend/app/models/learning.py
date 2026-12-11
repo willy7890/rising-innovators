@@ -30,6 +30,7 @@ class Assignment(Base, TimestampMixin, SoftDeleteMixin):
         "AssignmentEditHistory", back_populates="assignment", cascade="all, delete-orphan",
         order_by="AssignmentEditHistory.created_at",
     )
+    files: Mapped[list["AssignmentFile"]] = relationship("AssignmentFile", back_populates="assignment", cascade="all, delete-orphan", order_by="AssignmentFile.created_at")
 
 
 class AssignmentEditHistory(Base, TimestampMixin):
@@ -51,6 +52,25 @@ class AssignmentEditHistory(Base, TimestampMixin):
 
     assignment: Mapped["Assignment"] = relationship("Assignment", back_populates="edit_history")
     actor: Mapped[Optional["User"]] = relationship("User", foreign_keys=[actor_id])
+
+
+class AssignmentFile(Base, TimestampMixin):
+    """Images/files attached to an assignment by admins (stored permanently)."""
+
+    __tablename__ = "assignment_files"
+    __table_args__ = (Index("ix_assignment_files_assignment", "assignment_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    assignment_id: Mapped[str] = mapped_column(String(36), ForeignKey("assignments.id", ondelete="CASCADE"), nullable=False)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_path: Mapped[str] = mapped_column(String(500), nullable=False)  # "s3/<key>" or "/uploads/..." or "https://..."
+    storage_backend: Mapped[str] = mapped_column(String(20), default="local", nullable=False)
+    storage_key: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    file_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    file_size: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    uploaded_by: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)
+
+    assignment: Mapped["Assignment"] = relationship("Assignment", back_populates="files")
 
 
 class AssignmentTarget(Base, TimestampMixin):

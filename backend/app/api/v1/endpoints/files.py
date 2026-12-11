@@ -7,11 +7,10 @@ from app.services.storage import save_upload, serve_stored, media_type_for, is_c
 
 router = APIRouter()
 
-# Only profile-type objects (avatars, group pictures) are reachable through
-# the public key-based content endpoint. Submission/chat media always goes
-# through their authorization-checked endpoints. Keys contain unguessable
-# uuid filenames, matching the exposure of the old public /uploads mount.
-_PUBLIC_CONTENT_PREFIXES = ("avatars/", "groups/", "general/")
+# Publicly servable profile/group and admin assignment images (unguessable
+# uuid filenames). Submission/chat media go through authorization-checked
+# endpoints instead.
+_PUBLIC_CONTENT_PREFIXES = ("avatars/", "groups/", "general/", "assignments/")
 
 
 @router.post("/upload")

@@ -10,10 +10,11 @@ export default function AdminSessionsPage() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [form, setForm] = useState({
-    title: "", description: "", session_type: "workshop", location_name: "",
+    title: "", description: "", session_type: "workshop", attendance_mode: "physical", location_name: "",
     latitude: "", longitude: "", radius_meters: "100",
     start_time: "", end_time: "", attendance_code: ""
   });
+  const isOnlineForm = form.attendance_mode === "online";
   const [qrSessionId, setQrSessionId] = useState<string | null>(null);
 
   const load = () => apiFetch<Session[]>("/attendance/sessions").then(setSessions).catch((e) => setMsg({ type: "err", text: e.message }));
@@ -25,15 +26,16 @@ export default function AdminSessionsPage() {
     try {
       const payload: any = {
         ...form,
-        radius_meters: Number(form.radius_meters || 100),
-        latitude: form.latitude ? Number(form.latitude) : null,
-        longitude: form.longitude ? Number(form.longitude) : null,
+        // Online sessions never collect GPS: no venue coordinates or radius.
+        radius_meters: isOnlineForm ? 100 : Number(form.radius_meters || 100),
+        latitude: isOnlineForm ? null : (form.latitude ? Number(form.latitude) : null),
+        longitude: isOnlineForm ? null : (form.longitude ? Number(form.longitude) : null),
         start_time: new Date(form.start_time).toISOString(),
         end_time: new Date(form.end_time).toISOString(),
       };
       await apiFetch("/attendance/sessions", { method: "POST", body: JSON.stringify(payload) });
       setMsg({ type: "ok", text: "Session created." });
-      setForm({ title: "", description: "", session_type: "workshop", location_name: "", latitude: "", longitude: "", radius_meters: "100", start_time: "", end_time: "", attendance_code: "" });
+      setForm({ title: "", description: "", session_type: "workshop", attendance_mode: "physical", location_name: "", latitude: "", longitude: "", radius_meters: "100", start_time: "", end_time: "", attendance_code: "" });
       load();
     } catch (e: any) { setMsg({ type: "err", text: e.message }); }
   };
@@ -49,6 +51,14 @@ export default function AdminSessionsPage() {
   };
   const disableQr = async (s: Session) => {
     try { await apiFetch(`/attendance/sessions/${s.id}/qr/disable`, { method: "POST" }); setMsg({ type: "ok", text: "QR code disabled." }); load(); }
+    catch (e: any) { setMsg({ type: "err", text: e.message }); }
+  };
+  const regenCode = async (s: Session) => {
+    try { await apiFetch(`/attendance/sessions/${s.id}/code/regenerate`, { method: "POST" }); setMsg({ type: "ok", text: "Attendance code regenerated. The previous code no longer works." }); load(); }
+    catch (e: any) { setMsg({ type: "err", text: e.message }); }
+  };
+  const disableCode = async (s: Session) => {
+    try { await apiFetch(`/attendance/sessions/${s.id}/code/disable`, { method: "POST" }); setMsg({ type: "ok", text: "Attendance code revoked." }); load(); }
     catch (e: any) { setMsg({ type: "err", text: e.message }); }
   };
 
@@ -87,26 +97,44 @@ export default function AdminSessionsPage() {
 
         <form onSubmit={create} className="card-pad space-y-4">
           <h2 className="font-semibold text-ink">Create attendance session</h2>
-          <div className="grid md:grid-cols-2 gap-4">
+          <div className="grid md:grid-cols-3 gap-4">
             <div><label className="label">Title</label><input className="input" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} required /></div>
-            <div><label className="label">Session type</label><input className="input" value={form.session_type} onChange={e => setForm({ ...form, session_type: e.target.value })} placeholder="workshop / meetup / training" /></div>
+            <div>
+              <label className="label">Session type *</label>
+              <select className="input" value={form.attendance_mode} onChange={e => setForm({ ...form, attendance_mode: e.target.value })} required>
+                <option value="physical">Physical (GPS check-in)</option>
+                <option value="online">Online (QR / code check-in)</option>
+              </select>
+            </div>
+            <div><label className="label">Category (optional)</label><input className="input" value={form.session_type} onChange={e => setForm({ ...form, session_type: e.target.value })} placeholder="workshop / meetup / training" /></div>
           </div>
           <div><label className="label">Description</label><textarea className="input" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></div>
           <div className="grid md:grid-cols-2 gap-4">
             <div><label className="label">Start time</label><input type="datetime-local" className="input" value={form.start_time} onChange={e => setForm({ ...form, start_time: e.target.value })} required /></div>
             <div><label className="label">End time</label><input type="datetime-local" className="input" value={form.end_time} onChange={e => setForm({ ...form, end_time: e.target.value })} required /></div>
           </div>
-          <div className="grid md:grid-cols-3 gap-4">
-            <div><label className="label">Location name</label><input className="input" value={form.location_name} onChange={e => setForm({ ...form, location_name: e.target.value })} /></div>
-            <div><label className="label">Latitude</label><input className="input" value={form.latitude} onChange={e => setForm({ ...form, latitude: e.target.value })} placeholder="e.g. -6.7924" /></div>
-            <div><label className="label">Longitude</label><input className="input" value={form.longitude} onChange={e => setForm({ ...form, longitude: e.target.value })} placeholder="e.g. 39.2083" /></div>
-          </div>
+          {isOnlineForm ? (
+            <div className="p-3 rounded-lg bg-primary-light/40 border border-border text-sm text-ink">
+              <p className="font-medium">Online session</p>
+              <p className="text-muted mt-1">Members check in from anywhere with the session QR code or attendance code. No GPS location is requested or verified, and there is no distance restriction. A unique code is generated automatically when the session is opened (or set your own below); it expires when the check-in window closes.</p>
+            </div>
+          ) : (
+            <>
+              <div className="grid md:grid-cols-3 gap-4">
+                <div><label className="label">Location name</label><input className="input" value={form.location_name} onChange={e => setForm({ ...form, location_name: e.target.value })} /></div>
+                <div><label className="label">Latitude</label><input className="input" value={form.latitude} onChange={e => setForm({ ...form, latitude: e.target.value })} placeholder="e.g. -6.7924" /></div>
+                <div><label className="label">Longitude</label><input className="input" value={form.longitude} onChange={e => setForm({ ...form, longitude: e.target.value })} placeholder="e.g. 39.2083" /></div>
+              </div>
+              <div className="flex flex-wrap gap-3 items-end">
+                <div className="w-48"><label className="label">Radius (meters)</label><input className="input" type="number" value={form.radius_meters} onChange={e => setForm({ ...form, radius_meters: e.target.value })} /></div>
+                <button type="button" className="btn-secondary" onClick={useMyLocation}>Use my current location</button>
+              </div>
+              <p className="text-xs text-muted">Set venue lat/lng + radius to enforce GPS verification. GPS is captured only when a member checks in (no continuous tracking). For production, use HTTPS so mobile browsers allow location.</p>
+            </>
+          )}
           <div className="flex flex-wrap gap-3 items-end">
-            <div className="w-48"><label className="label">Radius (meters)</label><input className="input" type="number" value={form.radius_meters} onChange={e => setForm({ ...form, radius_meters: e.target.value })} /></div>
-            <div className="flex-1 min-w-[220px]"><label className="label">Attendance code (optional fallback)</label><input className="input" value={form.attendance_code} onChange={e => setForm({ ...form, attendance_code: e.target.value })} placeholder="e.g. RI-2026" /></div>
-            <button type="button" className="btn-secondary" onClick={useMyLocation}>Use my current location</button>
+            <div className="flex-1 min-w-[220px]"><label className="label">{isOnlineForm ? "Attendance code (optional — auto-generated if blank)" : "Attendance code (optional fallback)"}</label><input className="input" value={form.attendance_code} onChange={e => setForm({ ...form, attendance_code: e.target.value })} placeholder="e.g. RI-2026" /></div>
           </div>
-          <p className="text-xs text-muted">Set venue lat/lng + radius to enforce GPS verification. GPS is captured only when a member checks in (no continuous tracking). For production, use HTTPS so mobile browsers allow location.</p>
           <button className="btn-primary" type="submit">Create session</button>
         </form>
 
@@ -120,12 +148,13 @@ export default function AdminSessionsPage() {
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="font-medium text-ink">{s.title}</h3>
                       <span className={`badge ${s.is_open ? "badge-green" : "badge-gray"}`}>{s.is_open ? "Open" : "Closed"}</span>
+                      <span className={`badge ${s.attendance_mode === "online" ? "badge-blue" : "badge-gray"}`}>{s.attendance_mode === "online" ? "Online" : "Physical"}</span>
                     </div>
                     <p className="text-sm text-muted mt-1">{s.description || "No description"}</p>
                     <div className="text-xs text-muted mt-2 space-y-1">
                       <p>{new Date(s.start_time).toLocaleString()} — {new Date(s.end_time).toLocaleString()}</p>
-                      {s.attendance_code ? <p>Fallback code: <span className="font-mono font-semibold text-ink">{s.attendance_code}</span></p> : null}
-                      {s.latitude != null && <p>Venue: {s.latitude}, {s.longitude} (radius {s.radius_meters}m)</p>}
+                      {s.attendance_code ? <p>{s.attendance_mode === "online" ? "Attendance code" : "Fallback code"}: <span className="font-mono font-semibold text-ink">{s.attendance_code}</span>{s.attendance_code_expires_at ? <> · expires {new Date(s.attendance_code_expires_at).toLocaleString()}</> : null}</p> : null}
+                      {s.attendance_mode !== "online" && s.latitude != null && <p>Venue: {s.latitude}, {s.longitude} (radius {s.radius_meters}m)</p>}
                       {s.qr_expires_at && <p>QR expires: {new Date(s.qr_expires_at).toLocaleString()}</p>}
                     </div>
                   </div>
@@ -133,6 +162,8 @@ export default function AdminSessionsPage() {
                     <button className="btn-secondary" onClick={() => toggle(s)}>{s.is_open ? "Close" : "Open"}</button>
                     <button className="btn-secondary" onClick={() => regenQr(s)}>Generate/Regenerate QR</button>
                     <button className="btn-secondary" onClick={() => disableQr(s)}>Disable QR</button>
+                    {s.attendance_mode === "online" && <button className="btn-secondary" onClick={() => regenCode(s)}>Regenerate code</button>}
+                    {s.attendance_mode === "online" && s.attendance_code && <button className="btn-secondary" onClick={() => disableCode(s)}>Revoke code</button>}
                     <button className="btn-secondary" onClick={() => exportCsv(s.id)}>Export CSV</button>
                     <a className="btn-secondary" href={`/admin/sessions/${s.id}`}>View attendance</a>
                   </div>
@@ -145,7 +176,9 @@ export default function AdminSessionsPage() {
                     </div>
                     <div className="text-sm">
                       <p className="font-medium text-ink">Scan to check in</p>
-                      <p className="text-muted mt-1">Members scan this QR, sign in if needed, allow GPS, and submit one-time check-in for this session.</p>
+                      <p className="text-muted mt-1">{s.attendance_mode === "online"
+                        ? "Members scan this QR (or enter the attendance code) to check in from anywhere — no GPS location is requested for online sessions."
+                        : "Members scan this QR, sign in if needed, allow GPS, and submit one-time check-in for this session."}</p>
                       <p className="text-xs text-muted mt-2 break-all"><span className="font-medium text-ink">Check-in link:</span> {checkInUrl(s)}</p>
                       <div className="flex gap-2 mt-3">
                         <button className="btn-secondary text-xs" onClick={() => navigator.clipboard.writeText(checkInUrl(s))}>Copy link</button>

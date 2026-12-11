@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { DashboardShell } from "@/components/layout/DashboardShell";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, fileUrl } from "@/lib/api";
 import type { Assignment, MySubmission, SubmissionFile } from "@/lib/types";
 import { normalizeSubmissionStatus } from "@/lib/submissionStatus";
 import { SubmissionStatusBadge } from "@/components/submissions/StatusBadge";
@@ -22,6 +22,7 @@ import {
   RotateCcw,
   Send,
   Upload,
+  X,
 } from "lucide-react";
 
 const ALLOWED_EXTENSIONS = [
@@ -73,6 +74,7 @@ export default function AssignmentDetailPage() {
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [confirmation, setConfirmation] = useState<{ version: number } | null>(null);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const seededFor = useRef<string | null>(null);
 
@@ -384,6 +386,30 @@ export default function AssignmentDetailPage() {
               </div>
             </div>
           )}
+          {assignment.files && assignment.files.length > 0 && (
+            <div className="mt-4">
+              <h3 className="mb-2 text-sm font-semibold text-ink">Assignment Images</h3>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {assignment.files.map((img) => (
+                  <button
+                    key={img.id}
+                    type="button"
+                    className="rounded-lg overflow-hidden border border-border bg-bg focus:outline-none focus:ring-2 focus:ring-primary/40"
+                    onClick={() => setLightboxUrl(fileUrl(img.url || ""))}
+                    title={img.file_name}
+                  >
+                    <img
+                      src={fileUrl(img.url || "")}
+                      alt={img.file_name}
+                      className="w-full h-40 object-cover hover:opacity-90 transition-opacity"
+                      onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
+                    />
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-muted mt-2">Click an image to view larger.</p>
+            </div>
+          )}
           <div className="mt-4 flex flex-wrap items-center gap-4 text-sm text-muted">
             <span className="inline-flex items-center gap-1.5">
               <Calendar size={14} />
@@ -649,6 +675,26 @@ export default function AssignmentDetailPage() {
           </div>
         )}
       </div>
+      {lightboxUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setLightboxUrl(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="relative max-w-5xl max-h-[90vh] w-full flex items-center justify-center" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="absolute -top-10 right-0 text-white hover:text-gray-200"
+              onClick={() => setLightboxUrl(null)}
+              aria-label="Close"
+            >
+              <X size={28} />
+            </button>
+            <img src={lightboxUrl} alt="Assignment" className="max-w-full max-h-[85vh] object-contain rounded-lg" />
+          </div>
+        </div>
+      )}
     </DashboardShell>
   );
 }

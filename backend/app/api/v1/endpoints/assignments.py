@@ -14,6 +14,7 @@ from app.core.deps import get_current_active_user, require_roles
 from app.models.learning import (
     Assignment,
     AssignmentEditHistory,
+    AssignmentFile,
     ReviewCriteria,
     ReviewScore,
     Submission,
@@ -48,12 +49,18 @@ from app.services.storage import (
     SUBMISSION_MAX_FILE_SIZE,
     avatar_url_for,
     delete_local_upload,
+    delete_stored,
     is_previewable_image,
     media_type_for,
+    public_url_for_stored,
     resolve_stored_file,
     save_private_upload,
+    save_upload,
     serve_stored,
 )
+
+ASSIGNMENT_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+ASSIGNMENT_IMAGE_MAX = 10 * 1024 * 1024  # 10MB per image
 
 router = APIRouter()
 
@@ -110,12 +117,33 @@ def _assignment_counts(db: Session, assignment_ids: List[str]) -> dict:
     return counts
 
 
-def _assignment_out(a: Assignment, counts: Optional[dict] = None) -> AssignmentOut:
+def _assignment_file_out(f: AssignmentFile):
+    url = public_url_for_stored(f.file_path)
+    # For local legacy uploads that are not under /uploads/, public_url_for_stored may
+    # return None; fall back to the stored path if it's already a URL.
+    if not url:
+        url = f.file_path if (f.file_path or "").startswith(("http://", "https://")) else ""
+    from app.schemas.entities import AssignmentFileOut
+    return AssignmentFileOut(
+        id=f.id,
+        file_name=f.file_name,
+        file_type=f.file_type,
+        file_size=f.file_size,
+        is_image=True,
+        url=url or "",
+    )
+
+
+def _assignment_out(a: Assignment, counts: Optional[dict] = None, include_files: bool = True) -> AssignmentOut:
     out = AssignmentOut.model_validate(a)
     if counts:
         out.submission_count = counts.get("submission_count", 0)
         out.attachment_count = counts.get("attachment_count", 0)
         out.review_count = counts.get("review_count", 0)
+    if include_files and getattr(a, "files", None) is not None:
+        out.files = [_assignment_file_out(f) for f in sorted(a.files, key=lambda x: x.created_at)]
+    else:
+        out.files = []
     return out
 
 
@@ -416,6 +444,7 @@ def create_assignment(payload: AssignmentCreate, db: Session = Depends(get_db), 
                                     message=f"New assignment posted: {a.title}",
                                     link=f"/dashboard/assignments/{a.id}")
         db.commit()
+    a = db.query(Assignment).options(selectinload(Assignment.files)).filter(Assignment.id == a.id).first()
     return _assignment_out(a)
 
 
@@ -427,7 +456,7 @@ def list_assignments(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
-    query = db.query(Assignment).filter(Assignment.is_deleted == False).order_by(Assignment.created_at.desc())  # noqa: E712
+    query = db.query(Assignment).options(selectinload(Assignment.files)).filter(Assignment.is_deleted == False).order_by(Assignment.created_at.desc())  # noqa: E712
     is_staff = any(r in current_user.role_names() for r in ["SUPER_ADMIN", "ADMIN", "COORDINATOR", "REVIEWER"])
     if not is_staff:
         # Members only ever see published assignments (never draft/closed/archived).
@@ -758,7 +787,7 @@ def admin_list_assignments(
         if st in counts_by_status:
             counts_by_status[st] = n
 
-    query = db.query(Assignment).filter(visible)
+    query = db.query(Assignment).options(selectinload(Assignment.files)).filter(visible)
     if status:
         if status not in ASSIGNMENT_STATUSES:
             raise HTTPException(status_code=400, detail=f"Unknown assignment status: {status}")
@@ -785,7 +814,7 @@ def admin_list_assignments(
 
 @router.get("/{assignment_id}", response_model=AssignmentOut)
 def get_assignment(assignment_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
-    a = db.query(Assignment).filter(Assignment.id == assignment_id).first()
+    a = db.query(Assignment).options(selectinload(Assignment.files)).filter(Assignment.id == assignment_id).first()
     if not a:
         raise HTTPException(status_code=404, detail="Assignment not found")
     is_staff = any(r in current_user.role_names() for r in ["SUPER_ADMIN", "ADMIN", "COORDINATOR", "REVIEWER"])
@@ -845,6 +874,71 @@ def assignment_history(
     ]
 
 
+@router.get("/{assignment_id}/files")
+def list_assignment_files(assignment_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
+    a = db.query(Assignment).options(selectinload(Assignment.files)).filter(Assignment.id == assignment_id).first()
+    if not a:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+    is_staff = _is_staff(current_user)
+    if a.is_deleted and not is_staff:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+    if a.status != "published" and not is_staff:
+        raise HTTPException(status_code=403, detail="Not allowed to view this assignment")
+    return [_assignment_file_out(f) for f in sorted(a.files, key=lambda x: x.created_at)]
+
+
+@router.post("/{assignment_id}/files")
+def upload_assignment_file(
+    assignment_id: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*ASSIGNMENT_MANAGERS)),
+):
+    a = _get_assignment_any(db, assignment_id)
+    meta = save_upload(
+        file,
+        folder=f"assignments/{assignment_id}",
+        allowed_extensions=ASSIGNMENT_IMAGE_EXTENSIONS,
+        max_size=ASSIGNMENT_IMAGE_MAX,
+    )
+    af = AssignmentFile(
+        assignment_id=assignment_id,
+        file_name=meta["file_name"],
+        file_path=meta["file_path"],
+        storage_backend=meta.get("storage_backend", "local"),
+        storage_key=meta.get("storage_key"),
+        file_type=meta["file_type"],
+        file_size=meta["file_size"],
+        uploaded_by=current_user.id,
+    )
+    db.add(af)
+    audit(db, actor_id=current_user.id, action="assignment.file_uploaded", resource_type="assignment", resource_id=assignment_id,
+          details=f"file={meta['file_name']}")
+    db.commit()
+    db.refresh(af)
+    return _assignment_file_out(af)
+
+
+@router.delete("/{assignment_id}/files/{file_id}")
+def delete_assignment_file(
+    assignment_id: str,
+    file_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*ASSIGNMENT_MANAGERS)),
+):
+    a = _get_assignment_any(db, assignment_id)
+    af = db.query(AssignmentFile).filter(AssignmentFile.id == file_id, AssignmentFile.assignment_id == assignment_id).first()
+    if not af:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    old_path = af.file_path
+    db.delete(af)
+    audit(db, actor_id=current_user.id, action="assignment.file_removed", resource_type="assignment", resource_id=assignment_id,
+          details=f"file={af.file_name}")
+    db.commit()
+    delete_stored(old_path)
+    return {"message": "Image removed"}
+
+
 @router.patch("/{assignment_id}", response_model=AssignmentOut)
 def update_assignment(assignment_id: str, payload: AssignmentUpdate, db: Session = Depends(get_db), current_user: User = Depends(require_roles(*ASSIGNMENT_MANAGERS))):
     a = _get_assignment_any(db, assignment_id)
@@ -853,6 +947,7 @@ def update_assignment(assignment_id: str, payload: AssignmentUpdate, db: Session
     _apply_assignment_update(db, a, data, current_user)
     db.commit()
     db.refresh(a)
+    a = db.query(Assignment).options(selectinload(Assignment.files)).filter(Assignment.id == a.id).first()
     counts = _assignment_counts(db, [a.id]).get(a.id)
     return _assignment_out(a, counts)
 
@@ -865,6 +960,7 @@ def set_assignment_status(assignment_id: str, payload: AssignmentUpdate, db: Ses
     _apply_assignment_update(db, a, {"status": payload.status, "acknowledge_impact": payload.acknowledge_impact}, current_user)
     db.commit()
     db.refresh(a)
+    a = db.query(Assignment).options(selectinload(Assignment.files)).filter(Assignment.id == a.id).first()
     counts = _assignment_counts(db, [a.id]).get(a.id)
     return _assignment_out(a, counts)
 
@@ -877,6 +973,7 @@ def archive_assignment(assignment_id: str, db: Session = Depends(get_db), curren
     _apply_assignment_update(db, a, {"status": "archived", "acknowledge_impact": True}, current_user)
     db.commit()
     db.refresh(a)
+    a = db.query(Assignment).options(selectinload(Assignment.files)).filter(Assignment.id == a.id).first()
     counts = _assignment_counts(db, [a.id]).get(a.id)
     return _assignment_out(a, counts)
 
@@ -889,6 +986,7 @@ def restore_assignment(assignment_id: str, db: Session = Depends(get_db), curren
     _apply_assignment_update(db, a, {"status": "published", "acknowledge_impact": True}, current_user)
     db.commit()
     db.refresh(a)
+    a = db.query(Assignment).options(selectinload(Assignment.files)).filter(Assignment.id == a.id).first()
     counts = _assignment_counts(db, [a.id]).get(a.id)
     return _assignment_out(a, counts)
 

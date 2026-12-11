@@ -1,14 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DashboardShell } from "@/components/layout/DashboardShell";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, fileUrl } from "@/lib/api";
 import { ConfirmDialog, ModalPanel } from "@/components/admin/ConfirmDialog";
 import { useAuth } from "@/context/AuthContext";
-import type { Assignment, AssignmentHistoryItem, AssignmentImpact, AssignmentListResponse } from "@/lib/types";
+import type { Assignment, AssignmentFile, AssignmentHistoryItem, AssignmentImpact, AssignmentListResponse } from "@/lib/types";
+import { ImagePlus, Loader2, Trash2, Upload, X } from "lucide-react";
 
 const PAGE_SIZE = 10;
 const STATUSES = ["", "draft", "published", "closed", "archived"] as const;
+const ASSIGNMENT_IMAGE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif";
+const ASSIGNMENT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 
 type Banner = { type: "ok" | "err"; text: string } | null;
 
@@ -36,6 +39,10 @@ export default function AdminAssignmentsPage() {
 
   const [msg, setMsg] = useState<Banner>(null);
   const [form, setForm] = useState(emptyForm);
+  const [pendingImages, setPendingImages] = useState<File[]>([]);
+  const [pendingPreviews, setPendingPreviews] = useState<string[]>([]);
+  const [uploadingImages, setUploadingImages] = useState(false);
+  const createFileRef = useRef<HTMLInputElement>(null);
 
   const [items, setItems] = useState<Assignment[]>([]);
   const [total, setTotal] = useState(0);
@@ -48,6 +55,9 @@ export default function AdminAssignmentsPage() {
   const [editing, setEditing] = useState<Assignment | null>(null);
   const [editForm, setEditForm] = useState(emptyForm);
   const [editBusy, setEditBusy] = useState(false);
+  const [editImages, setEditImages] = useState<AssignmentFile[]>([]);
+  const [editUploading, setEditUploading] = useState(false);
+  const editFileRef = useRef<HTMLInputElement>(null);
   const [impactWarning, setImpactWarning] = useState<{ assignment: Assignment; payload: any } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Assignment | null>(null);
   const [deleteImpact, setDeleteImpact] = useState<AssignmentImpact | null>(null);
@@ -89,8 +99,9 @@ export default function AdminAssignmentsPage() {
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg(null);
+    setUploadingImages(false);
     try {
-      await apiFetch("/assignments", {
+      const created = await apiFetch<Assignment>("/assignments", {
         method: "POST",
         body: JSON.stringify({
           ...form,
@@ -101,10 +112,24 @@ export default function AdminAssignmentsPage() {
           criteria: [],
         }),
       });
-      setMsg({ type: "ok", text: "Assignment created and members notified." });
+      // Upload pending images (if any) after creation
+      if (pendingImages.length > 0) {
+        setUploadingImages(true);
+        for (const f of pendingImages) {
+          const fd = new FormData();
+          fd.append("file", f);
+          await apiFetch(`/assignments/${created.id}/files`, { method: "POST", body: fd });
+        }
+        setUploadingImages(false);
+      }
+      setMsg({ type: "ok", text: pendingImages.length > 0 ? "Assignment created with images and members notified." : "Assignment created and members notified." });
       setForm(emptyForm);
+      clearPendingImages();
       load();
-    } catch (e: any) { setMsg({ type: "err", text: e.message }); }
+    } catch (e: any) {
+      setUploadingImages(false);
+      setMsg({ type: "err", text: e.message });
+    }
   };
 
   const openEdit = (a: Assignment) => {
@@ -115,6 +140,45 @@ export default function AdminAssignmentsPage() {
       due_date: toLocalInput(a.due_date), max_score: String(a.max_score),
       priority: a.priority || "medium", status: a.status, target_type: a.target_type || "all",
     });
+    setEditImages(a.files || []);
+    setEditUploading(false);
+  };
+
+  const addPendingImages = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const accepted: File[] = [];
+    const errs: string[] = [];
+    Array.from(files).forEach((f) => {
+      if (!f.type.startsWith("image/")) {
+        errs.push(`"${f.name}" is not an image.`);
+        return;
+      }
+      if (f.size > ASSIGNMENT_IMAGE_MAX_BYTES) {
+        errs.push(`"${f.name}" exceeds 10MB.`);
+        return;
+      }
+      accepted.push(f);
+    });
+    if (errs.length) setMsg({ type: "err", text: errs.join(" ") });
+    if (!accepted.length) return;
+    setPendingImages((prev) => [...prev, ...accepted]);
+    setPendingPreviews((prev) => [...prev, ...accepted.map((f) => URL.createObjectURL(f))]);
+  };
+
+  const removePendingImage = (idx: number) => {
+    setPendingPreviews((prev) => {
+      const url = prev[idx];
+      if (url) URL.revokeObjectURL(url);
+      return prev.filter((_, i) => i !== idx);
+    });
+    setPendingImages((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const clearPendingImages = () => {
+    pendingPreviews.forEach((u) => URL.revokeObjectURL(u));
+    setPendingPreviews([]);
+    setPendingImages([]);
+    if (createFileRef.current) createFileRef.current.value = "";
   };
 
   const isMaterialChange = (a: Assignment, f: typeof editForm) => {
@@ -177,6 +241,47 @@ export default function AdminAssignmentsPage() {
       return;
     }
     await doPatch(editing, payload, "Assignment updated. Existing submissions and grades were preserved.");
+  };
+
+  const uploadEditImages = async (files: FileList | null) => {
+    if (!editing || !files || files.length === 0) return;
+    const accepted: File[] = [];
+    Array.from(files).forEach((f) => {
+      if (!f.type.startsWith("image/")) { setMsg({ type: "err", text: `"${f.name}" is not an image.` }); return; }
+      if (f.size > ASSIGNMENT_IMAGE_MAX_BYTES) { setMsg({ type: "err", text: `"${f.name}" exceeds 10MB.` }); return; }
+      accepted.push(f);
+    });
+    if (accepted.length === 0) return;
+    setEditUploading(true);
+    setMsg(null);
+    try {
+      for (const f of accepted) {
+        const fd = new FormData();
+        fd.append("file", f);
+        const created = await apiFetch<AssignmentFile>(`/assignments/${editing.id}/files`, { method: "POST", body: fd });
+        setEditImages((prev) => [...prev, created]);
+      }
+      setMsg({ type: "ok", text: "Image(s) uploaded." });
+      load();
+    } catch (e: any) {
+      setMsg({ type: "err", text: e.message || "Upload failed" });
+    } finally {
+      setEditUploading(false);
+      if (editFileRef.current) editFileRef.current.value = "";
+    }
+  };
+
+  const removeEditImage = async (fileId: string) => {
+    if (!editing) return;
+    setMsg(null);
+    try {
+      await apiFetch(`/assignments/${editing.id}/files/${fileId}`, { method: "DELETE" });
+      setEditImages((prev) => prev.filter((f) => f.id !== fileId));
+      setMsg({ type: "ok", text: "Image removed." });
+      load();
+    } catch (e: any) {
+      setMsg({ type: "err", text: e.message || "Could not remove image" });
+    }
   };
 
   const quickStatus = async (a: Assignment, status: string) => {
@@ -284,7 +389,54 @@ export default function AdminAssignmentsPage() {
             </div>
             <div><label className="label">Reference file URL (optional)</label><input className="input" value={form.attachment_url} onChange={e => setForm({ ...form, attachment_url: e.target.value })} placeholder="https://…" /></div>
           </div>
-          <button className="btn-primary" type="submit">Create assignment</button>
+
+          {/* Admin assignment images (uploaded to cloud storage) */}
+          <div className="border border-dashed border-border rounded-xl p-4 space-y-3">
+            <div className="flex items-center gap-2 text-ink font-medium">
+              <ImagePlus size={18} /> Upload Assignment Images
+            </div>
+            <p className="text-xs text-muted">Upload one or more images (PNG/JPG/WEBP/GIF, up to 10MB each). Drag and drop or browse files. Images are stored permanently in cloud storage.</p>
+            <div
+              className="rounded-lg border-2 border-dashed border-border bg-black/[0.02] dark:bg-white/[0.02] p-6 text-center cursor-pointer hover:border-primary/50 transition-colors"
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => { e.preventDefault(); addPendingImages(e.dataTransfer.files); }}
+              onClick={() => createFileRef.current?.click()}
+            >
+              <input
+                ref={createFileRef}
+                type="file"
+                multiple
+                accept={ASSIGNMENT_IMAGE_ACCEPT}
+                className="hidden"
+                onChange={(e) => addPendingImages(e.target.files)}
+              />
+              <Upload size={22} className="mx-auto mb-2 text-primary" />
+              <p className="text-sm font-medium text-ink">Drag images here or browse files</p>
+              <p className="text-xs text-muted mt-1">Click to select from your computer</p>
+            </div>
+            {pendingPreviews.length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                {pendingPreviews.map((src, idx) => (
+                  <div key={src} className="relative group rounded-lg overflow-hidden border border-border bg-bg">
+                    <img src={src} alt={`Preview ${idx + 1}`} className="w-full h-32 object-cover" />
+                    <button
+                      type="button"
+                      onClick={() => removePendingImage(idx)}
+                      className="absolute top-1 right-1 bg-black/60 text-white rounded-full p-1 hover:bg-black/80"
+                      aria-label="Remove image"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {uploadingImages && (
+              <p className="text-xs text-muted inline-flex items-center gap-2"><Loader2 size={14} className="animate-spin" /> Uploading images…</p>
+            )}
+          </div>
+
+          <button className="btn-primary" type="submit" disabled={uploadingImages}>{uploadingImages ? "Uploading…" : "Create assignment"}</button>
         </form>
 
         <div className="card">
@@ -327,7 +479,7 @@ export default function AdminAssignmentsPage() {
                     </td>
                     <td className="text-muted text-xs whitespace-nowrap">{a.due_date ? new Date(a.due_date).toLocaleString() : "—"}</td>
                     <td className="text-muted text-xs whitespace-nowrap">
-                      {a.submission_count ?? 0} / {a.attachment_count ?? 0} / {a.review_count ?? 0}
+                      {a.submission_count ?? 0} / {a.attachment_count ?? 0}{(a.files?.length ?? 0) > 0 ? ` (+${a.files?.length} imgs)` : ""} / {a.review_count ?? 0}
                     </td>
                     <td>
                       <div className="flex flex-wrap gap-2 items-center">
@@ -401,10 +553,63 @@ export default function AdminAssignmentsPage() {
               </div>
             </div>
             <div><label className="label">Attached resource / reference file URL</label><input className="input" value={editForm.attachment_url} onChange={e => setEditForm({ ...editForm, attachment_url: e.target.value })} placeholder="https://…" /></div>
+
+            {/* Assignment images (edit) */}
+            <div className="border border-dashed border-border rounded-xl p-4 space-y-3">
+              <div className="flex items-center gap-2 text-ink font-medium">
+                <ImagePlus size={18} /> Assignment Images
+              </div>
+              <p className="text-xs text-muted">Add, replace, or remove images shown to members with this assignment. Images are stored permanently in cloud storage.</p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="btn-secondary text-xs px-3 py-1.5 inline-flex items-center gap-1"
+                  onClick={() => editFileRef.current?.click()}
+                  disabled={editUploading}
+                >
+                  {editUploading ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} Add images
+                </button>
+                <input
+                  ref={editFileRef}
+                  type="file"
+                  multiple
+                  accept={ASSIGNMENT_IMAGE_ACCEPT}
+                  className="hidden"
+                  onChange={(e) => uploadEditImages(e.target.files)}
+                />
+              </div>
+              {editImages.length === 0 ? (
+                <p className="text-xs text-muted">No images uploaded yet.</p>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {editImages.map((img) => (
+                    <div key={img.id} className="relative group rounded-lg overflow-hidden border border-border bg-bg">
+                      <img
+                        src={fileUrl(img.url || "")}
+                        alt={img.file_name}
+                        className="w-full h-32 object-cover"
+                        onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
+                      />
+                      <div className="p-2 text-[11px] text-muted truncate" title={img.file_name}>{img.file_name}</div>
+                      <button
+                        type="button"
+                        onClick={() => removeEditImage(img.id)}
+                        className="absolute top-1 right-1 bg-black/60 text-white rounded-full p-1 hover:bg-black/80"
+                        aria-label="Remove image"
+                        title="Remove image"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <p className="text-xs text-muted">Editing never deletes student submissions, files, comments/feedback or grades. Review criteria stay unchanged so existing scores remain valid.</p>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" className="btn-secondary" onClick={() => setEditing(null)}>Cancel</button>
-              <button type="submit" className="btn-primary" disabled={editBusy}>{editBusy ? "Saving…" : "Save changes"}</button>
+              <button type="submit" className="btn-primary" disabled={editBusy || editUploading}>{editBusy ? "Saving…" : "Save changes"}</button>
             </div>
           </form>
         </ModalPanel>

@@ -28,8 +28,78 @@ def haversine_m(lat1, lon1, lat2, lon2):
     return 2 * R * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
-def _session_out(s: AttendanceSession) -> SessionOut:
-    return SessionOut.model_validate(s)
+STAFF_ROLES = {"ADMIN", "COORDINATOR", "SUPER_ADMIN"}
+
+
+def _is_staff(user: Optional[User]) -> bool:
+    if user is None:
+        return False
+    try:
+        return bool(set(user.role_names()) & STAFF_ROLES)
+    except Exception:
+        return False
+
+
+def _session_out(s: AttendanceSession, viewer: Optional[User] = None) -> SessionOut:
+    """Session for API consumers. QR tokens / attendance codes are secrets:
+    only staff (or the session creator) ever receive them — a member who
+    lists sessions must not be able to harvest another session's code."""
+    out = SessionOut.model_validate(s)
+    if not _is_staff(viewer) and (viewer is None or viewer.id != s.created_by):
+        out.qr_token = None
+        out.attendance_code = None
+        out.attendance_code_expires_at = None
+    return out
+
+
+def _normalize_mode(value: Optional[str]) -> str:
+    mode = (value or "physical").strip().lower()
+    if mode not in ("online", "physical"):
+        raise HTTPException(status_code=400, detail="attendance_mode must be 'online' or 'physical'")
+    return mode
+
+
+def _is_online(s: AttendanceSession) -> bool:
+    # Legacy rows (pre-migration) have no/unknown mode -> physical (GPS).
+    return (getattr(s, "attendance_mode", None) or "").strip().lower() == "online"
+
+
+def _generate_attendance_code() -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # unambiguous characters
+    return "".join(secrets.choice(alphabet) for _ in range(6))
+
+
+def _ensure_attendance_code(s: AttendanceSession, *, regenerate: bool = False) -> Optional[str]:
+    """Ensure an online session has a live attendance code.
+
+    The code expires at the session end (and immediately when the window is
+    closed — see close_session). An expired/missing code is (re)generated
+    when the session is opened; admin-supplied codes get the same expiry.
+    """
+    now = datetime.now(timezone.utc)
+    end = _normalize_dt(s.end_time)
+    expires = getattr(s, "attendance_code_expires_at", None)
+    code_live = bool(s.attendance_code) and (expires is None or _normalize_dt(expires) > now)
+    if regenerate or not code_live:
+        if not s.attendance_code or regenerate or (expires is not None and _normalize_dt(expires) <= now):
+            s.attendance_code = _generate_attendance_code()
+    s.attendance_code_expires_at = end
+    return s.attendance_code
+
+
+def _validate_qr(s: AttendanceSession, token: str, now: datetime) -> None:
+    if not s.qr_token or s.qr_token != token:
+        raise HTTPException(status_code=400, detail="Invalid or expired QR code")
+    if s.qr_expires_at and _normalize_dt(s.qr_expires_at) < now:
+        raise HTTPException(status_code=400, detail="This QR code has expired")
+
+
+def _validate_code(s: AttendanceSession, code: str, now: datetime) -> None:
+    if not s.attendance_code or code.strip().lower() != s.attendance_code.strip().lower():
+        raise HTTPException(status_code=400, detail="Invalid attendance code")
+    expires = getattr(s, "attendance_code_expires_at", None)
+    if expires is not None and _normalize_dt(expires) < now:
+        raise HTTPException(status_code=400, detail="This attendance code has expired")
 
 
 def _normalize_dt(dt: datetime) -> datetime:
@@ -73,22 +143,33 @@ def _validate_gps(lat: Optional[float], lon: Optional[float], accuracy: Optional
 
 @router.post("/sessions", response_model=SessionOut)
 def create_session(payload: SessionCreate, db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "COORDINATOR", "SUPER_ADMIN"))):
+    data = payload.model_dump()
+    data["attendance_mode"] = _normalize_mode(data.get("attendance_mode"))
+    if data["attendance_mode"] == "online":
+        # Online sessions never use GPS: venue coordinates/radius do not apply.
+        data["latitude"] = None
+        data["longitude"] = None
     s = AttendanceSession(
-        **payload.model_dump(),
+        **data,
         created_by=current_user.id,
     )
     _ensure_qr_token(s, regenerate=True)
+    if _is_online(s):
+        _ensure_attendance_code(s)
+    elif s.attendance_code:
+        s.attendance_code_expires_at = _normalize_dt(s.end_time)
     db.add(s)
-    audit(db, actor_id=current_user.id, action="session.created", resource_type="session", resource_id=s.id)
+    audit(db, actor_id=current_user.id, action="session.created", resource_type="session", resource_id=s.id,
+          details=f"attendance_mode={s.attendance_mode}")
     db.commit()
     db.refresh(s)
-    return _session_out(s)
+    return _session_out(s, current_user)
 
 
 @router.get("/sessions", response_model=List[SessionOut])
 def list_sessions(db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
     sessions = db.query(AttendanceSession).filter(AttendanceSession.is_deleted == False).order_by(AttendanceSession.start_time.desc()).all()  # noqa: E712
-    return [_session_out(s) for s in sessions]
+    return [_session_out(s, current_user) for s in sessions]
 
 
 @router.get("/sessions/{session_id}", response_model=SessionOut)
@@ -96,7 +177,7 @@ def get_session(session_id: str, db: Session = Depends(get_db), current_user: Us
     s = db.query(AttendanceSession).filter(AttendanceSession.id == session_id, AttendanceSession.is_deleted == False).first()  # noqa: E712
     if not s:
         raise HTTPException(status_code=404, detail="Session not found")
-    return _session_out(s)
+    return _session_out(s, current_user)
 
 
 @router.patch("/sessions/{session_id}", response_model=SessionOut)
@@ -104,12 +185,22 @@ def update_session(session_id: str, payload: SessionCreate, db: Session = Depend
     s = db.query(AttendanceSession).filter(AttendanceSession.id == session_id).first()
     if not s:
         raise HTTPException(status_code=404, detail="Session not found")
-    for k, v in payload.model_dump().items():
+    data = payload.model_dump()
+    data["attendance_mode"] = _normalize_mode(data.get("attendance_mode"))
+    if data["attendance_mode"] == "online":
+        data["latitude"] = None
+        data["longitude"] = None
+    for k, v in data.items():
         setattr(s, k, v)
-    audit(db, actor_id=current_user.id, action="session.updated", resource_type="session", resource_id=s.id)
+    if _is_online(s):
+        _ensure_attendance_code(s)
+    elif s.attendance_code:
+        s.attendance_code_expires_at = _normalize_dt(s.end_time)
+    audit(db, actor_id=current_user.id, action="session.updated", resource_type="session", resource_id=s.id,
+          details=f"attendance_mode={s.attendance_mode}")
     db.commit()
     db.refresh(s)
-    return _session_out(s)
+    return _session_out(s, current_user)
 
 
 @router.post("/sessions/{session_id}/open", response_model=SessionOut)
@@ -119,10 +210,13 @@ def open_session(session_id: str, db: Session = Depends(get_db), current_user: U
         raise HTTPException(status_code=404, detail="Session not found")
     s.is_open = True
     _ensure_qr_token(s)
+    if _is_online(s):
+        # (Re)activate the attendance code for this open window.
+        _ensure_attendance_code(s)
     audit(db, actor_id=current_user.id, action="session.opened", resource_type="session", resource_id=s.id)
     db.commit()
     db.refresh(s)
-    return _session_out(s)
+    return _session_out(s, current_user)
 
 
 @router.post("/sessions/{session_id}/close", response_model=SessionOut)
@@ -131,10 +225,15 @@ def close_session(session_id: str, db: Session = Depends(get_db), current_user: 
     if not s:
         raise HTTPException(status_code=404, detail="Session not found")
     s.is_open = False
+    # Closing the window expires the attendance code immediately, even if
+    # the session is later reopened within its scheduled window — reopening
+    # regenerates a fresh code (see _ensure_attendance_code).
+    if s.attendance_code:
+        s.attendance_code_expires_at = datetime.now(timezone.utc)
     audit(db, actor_id=current_user.id, action="session.closed", resource_type="session", resource_id=s.id)
     db.commit()
     db.refresh(s)
-    return _session_out(s)
+    return _session_out(s, current_user)
 
 
 @router.post("/sessions/{session_id}/qr/regenerate", response_model=SessionOut)
@@ -145,7 +244,7 @@ def regenerate_qr(session_id: str, db: Session = Depends(get_db), current_user: 
     _ensure_qr_token(s, regenerate=True)
     audit(db, actor_id=current_user.id, action="session.qr_regenerated", resource_type="session", resource_id=s.id)
     db.commit(); db.refresh(s)
-    return _session_out(s)
+    return _session_out(s, current_user)
 
 
 @router.post("/sessions/{session_id}/qr/disable", response_model=SessionOut)
@@ -157,7 +256,32 @@ def disable_qr(session_id: str, db: Session = Depends(get_db), current_user: Use
     s.qr_expires_at = None
     audit(db, actor_id=current_user.id, action="session.qr_disabled", resource_type="session", resource_id=s.id)
     db.commit(); db.refresh(s)
-    return _session_out(s)
+    return _session_out(s, current_user)
+
+
+@router.post("/sessions/{session_id}/code/regenerate", response_model=SessionOut)
+def regenerate_attendance_code(session_id: str, db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "COORDINATOR", "SUPER_ADMIN"))):
+    """Issue a fresh attendance code (the previous code stops working)."""
+    s = db.query(AttendanceSession).filter(AttendanceSession.id == session_id, AttendanceSession.is_deleted == False).first()  # noqa: E712
+    if not s:
+        raise HTTPException(status_code=404, detail="Session not found")
+    _ensure_attendance_code(s, regenerate=True)
+    audit(db, actor_id=current_user.id, action="session.code_regenerated", resource_type="session", resource_id=s.id)
+    db.commit(); db.refresh(s)
+    return _session_out(s, current_user)
+
+
+@router.post("/sessions/{session_id}/code/disable", response_model=SessionOut)
+def disable_attendance_code(session_id: str, db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "COORDINATOR", "SUPER_ADMIN"))):
+    """Revoke the attendance code (QR check-in remains available)."""
+    s = db.query(AttendanceSession).filter(AttendanceSession.id == session_id, AttendanceSession.is_deleted == False).first()  # noqa: E712
+    if not s:
+        raise HTTPException(status_code=404, detail="Session not found")
+    s.attendance_code = None
+    s.attendance_code_expires_at = None
+    audit(db, actor_id=current_user.id, action="session.code_disabled", resource_type="session", resource_id=s.id)
+    db.commit(); db.refresh(s)
+    return _session_out(s, current_user)
 
 
 @router.get("/check-in/resolve")
@@ -170,11 +294,11 @@ def resolve_qr_token(token: str = Query(...), db: Session = Depends(get_db), cur
     if not s.is_open:
         # still resolve session so UI can show clear message, but mark invalid for check-in
         raise HTTPException(status_code=400, detail="This session is closed. QR check-in is not available.")
-    return {"session": _session_out(s), "valid": True}
+    return {"session": _session_out(s, current_user), "valid": True}
 
 
 @router.post("/sessions/{session_id}/check-in", response_model=AttendanceOut)
-def check_in(session_id: str, payload: CheckInRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
+async def check_in(session_id: str, payload: CheckInRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
     s = db.query(AttendanceSession).filter(AttendanceSession.id == session_id, AttendanceSession.is_deleted == False).first()  # noqa: E712
     if not s:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -197,34 +321,48 @@ def check_in(session_id: str, payload: CheckInRequest, db: Session = Depends(get
     method = "manual"
     distance = None
     status_val = "present"
+    online = _is_online(s)
 
-    # QR verification
-    if payload.qr_token:
-        if not s.qr_token or s.qr_token != payload.qr_token:
-            raise HTTPException(status_code=400, detail="Invalid or expired QR code")
-        if s.qr_expires_at and _normalize_dt(s.qr_expires_at) < now:
-            raise HTTPException(status_code=400, detail="This QR code has expired")
-        method = "qr"
-
-    # Code verification (authorized alternative/manual code)
-    if payload.attendance_code:
-        if not s.attendance_code or payload.attendance_code.strip().lower() != s.attendance_code.strip().lower():
-            raise HTTPException(status_code=400, detail="Invalid attendance code")
-        method = "code"
-
-    # GPS verification
-    has_geo = s.latitude is not None and s.longitude is not None
-    if payload.latitude is not None and payload.longitude is not None:
-        distance = _validate_gps(payload.latitude, payload.longitude, payload.accuracy, s)
+    if online:
+        # ---- ONLINE session: QR/code verification only. GPS is never
+        # requested, validated or stored, and there is no distance limit —
+        # members may join from anywhere. A valid session credential
+        # (QR token or attendance code) is mandatory.
+        if payload.qr_token:
+            _validate_qr(s, payload.qr_token, now)
+            method = "qr"
+        if payload.attendance_code:
+            _validate_code(s, payload.attendance_code, now)
+            method = "code"
         if method == "manual":
-            method = "gps"
-    elif has_geo:
-        # Venue-configured session: require GPS unless an authorized attendance code fallback is used.
-        if method == "code":
-            # Authorized fallback when GPS is unavailable/denied; do not falsely claim GPS verification.
-            pass
-        else:
-            raise HTTPException(status_code=400, detail="Location is required for this session. Please allow GPS permission and try again. If GPS is unavailable, ask an admin for the authorized attendance code.")
+            raise HTTPException(status_code=400, detail="Online check-in requires the session QR code or attendance code. Location is not required for online sessions.")
+        payload.latitude = None
+        payload.longitude = None
+    else:
+        # ---- PHYSICAL session: existing GPS geofence workflow (unchanged).
+        # QR verification
+        if payload.qr_token:
+            _validate_qr(s, payload.qr_token, now)
+            method = "qr"
+
+        # Code verification (authorized alternative/manual code)
+        if payload.attendance_code:
+            _validate_code(s, payload.attendance_code, now)
+            method = "code"
+
+        # GPS verification
+        has_geo = s.latitude is not None and s.longitude is not None
+        if payload.latitude is not None and payload.longitude is not None:
+            distance = _validate_gps(payload.latitude, payload.longitude, payload.accuracy, s)
+            if method == "manual":
+                method = "gps"
+        elif has_geo:
+            # Venue-configured session: require GPS unless an authorized attendance code fallback is used.
+            if method == "code":
+                # Authorized fallback when GPS is unavailable/denied; do not falsely claim GPS verification.
+                pass
+            else:
+                raise HTTPException(status_code=400, detail="Location is required for this session. Please allow GPS permission and try again. If GPS is unavailable, ask an admin for the authorized attendance code.")
 
     # Late detection (more than 10 minutes after start)
     if now > start + timedelta(minutes=10):
@@ -252,6 +390,28 @@ def check_in(session_id: str, payload: CheckInRequest, db: Session = Depends(get
         db.rollback()
         raise HTTPException(status_code=400, detail="You have already checked in for this session.")
     db.refresh(record)
+    # Realtime admin view: push the new check-in to staff on the
+    # notifications socket so open admin dashboards update immediately
+    # (the admin UI also polls as a fallback).
+    try:
+        from app.services.realtime import notification_manager
+
+        staff = [u for u in db.query(User).filter(User.is_deleted == False).all() if _is_staff(u)]  # noqa: E712
+        payload_event = {
+            "type": "attendance_checked_in",
+            "session_id": s.id,
+            "session_title": s.title,
+            "attendance_mode": "online" if online else "physical",
+            "user_id": current_user.id,
+            "user_name": current_user.full_name,
+            "method": method,
+            "status": status_val,
+            "check_in_time": now.isoformat(),
+        }
+        for staff_user in staff:
+            await notification_manager.send_to_user(staff_user.id, payload_event)
+    except Exception:
+        pass
     return AttendanceOut.model_validate(record)
 
 
@@ -282,7 +442,15 @@ def session_records(session_id: str, db: Session = Depends(get_db), current_user
     present = sum(1 for r in recs if r.status == "present")
     late = sum(1 for r in recs if r.status == "late")
     absent = max(0, total_members - len(recs))
-    return {"session": _session_out(s), "summary": {"total_registered_members": total_members, "present": present, "late": late, "absent": absent, "checked_in": len(recs)}, "records": out}
+    checked_in_ids = {r.user_id for r in recs}
+    not_checked_in = [
+        {"user_id": u.id, "user_name": u.full_name, "user_email": u.email}
+        for u in db.query(User).filter(User.is_deleted == False, User.is_approved == True).all()  # noqa: E712
+        if u.id not in checked_in_ids
+    ]
+    return {"session": _session_out(s, current_user),
+            "summary": {"total_registered_members": total_members, "present": present, "late": late, "absent": absent, "checked_in": len(recs)},
+            "records": out, "not_checked_in": not_checked_in}
 
 
 @router.get("/my", response_model=List[AttendanceOut])
@@ -324,10 +492,10 @@ def export_attendance(session_id: str, db: Session = Depends(get_db), current_us
     recs = db.query(AttendanceRecord).filter(AttendanceRecord.session_id == session_id).all()
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["User Name", "Email", "Status", "Method", "Check-in Time", "Distance (m)", "Notes"])
+    writer.writerow(["User Name", "Email", "Status", "Method", "Check-in Time", "Distance (m)", "Notes", "Session Mode"])
     for r in recs:
         u = db.query(User).filter(User.id == r.user_id).first()
-        writer.writerow([u.full_name if u else r.user_id, u.email if u else "", r.status, r.check_in_method, r.check_in_time, r.distance_meters, r.notes or ""])
+        writer.writerow([u.full_name if u else r.user_id, u.email if u else "", r.status, r.check_in_method, r.check_in_time, r.distance_meters, r.notes or "", "online" if _is_online(s) else "physical"])
     output.seek(0)
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv",
                              headers={"Content-Disposition": f"attachment; filename=attendance-{session_id}.csv"})

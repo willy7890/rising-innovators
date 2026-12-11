@@ -51,9 +51,14 @@ function AttendanceContent() {
       try {
         const res = await apiFetch<{ session: Session; valid: boolean }>(`/attendance/check-in/resolve?token=${encodeURIComponent(qrToken)}`);
         setResolvedSession(res.session);
-        setMessage({ type: "info", text: `QR code verified for "${res.session.title}". Confirm your location to complete check-in.` });
-        // Pre-capture location for convenience (user still clicks check-in)
-        captureLocation();
+        if (res.session.attendance_mode === "online") {
+          // Online session: no GPS is requested — the QR/code is enough.
+          setMessage({ type: "info", text: `QR code verified for "${res.session.title}". Tap check-in to record your attendance — no location needed.` });
+        } else {
+          setMessage({ type: "info", text: `QR code verified for "${res.session.title}". Confirm your location to complete check-in.` });
+          // Pre-capture location for convenience (user still clicks check-in)
+          captureLocation();
+        }
       } catch (e: any) {
         setMessage({ type: "err", text: e.message || "Invalid or expired QR code." });
       }
@@ -91,13 +96,27 @@ function AttendanceContent() {
     );
   };
 
-  const checkIn = async (sessionId: string, method: "gps" | "code") => {
+  const checkIn = async (sessionId: string, method: "gps" | "code" | "online") => {
     setBusy(sessionId);
     setMessage(null);
     try {
       const payload: any = {};
       const tokenToUse = (resolvedSession?.id === sessionId && qrToken) ? qrToken : undefined;
       if (tokenToUse) payload.qr_token = tokenToUse;
+
+      // ONLINE sessions: QR/code credential only — geolocation is never
+      // requested, captured or sent.
+      if (method === "online") {
+        if (!tokenToUse) {
+          const c = (code[sessionId] || "").trim();
+          if (!c) { setMessage({ type: "err", text: "Enter the attendance code or scan the session QR code first." }); setBusy(null); return; }
+          payload.attendance_code = c;
+        }
+        await apiFetch(`/attendance/sessions/${sessionId}/check-in`, { method: "POST", body: JSON.stringify(payload) });
+        setMessage({ type: "ok", text: "Check-in successful. Your attendance has been recorded." });
+        await load();
+        return;
+      }
 
       if (method === "code") {
         const c = (code[sessionId] || "").trim();
@@ -167,7 +186,8 @@ function AttendanceContent() {
 
   const renderSession = (s: Session, highlight = false) => {
     const done = checkedInSessionIds.has(s.id);
-    const hasGeoConfigured = s.latitude != null && s.longitude != null;
+    const isOnline = s.attendance_mode === "online";
+    const hasGeoConfigured = !isOnline && s.latitude != null && s.longitude != null;
     return (
       <div key={s.id} className={`card-pad ${highlight ? "ring-2 ring-primary/30 border-primary/30" : ""}`}>
         <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
@@ -175,14 +195,16 @@ function AttendanceContent() {
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="font-semibold text-ink">{s.title}</h3>
               <span className={`badge ${s.is_open ? "badge-green" : "badge-gray"}`}>{s.is_open ? "Open" : "Closed"}</span>
+              <span className={`badge ${isOnline ? "badge-blue" : "badge-gray"}`}>{isOnline ? "Online" : "Physical"}</span>
               {highlight && <span className="badge badge-blue">From QR code</span>}
               {done && <span className="badge badge-green"><CheckCircle2 size={12} className="mr-1" />Checked in</span>}
             </div>
             <p className="text-sm text-muted mt-1">{s.description || "No description"}</p>
             <div className="flex flex-wrap gap-4 mt-3 text-xs text-muted">
               <span className="inline-flex items-center gap-1"><Clock size={14} /> {new Date(s.start_time).toLocaleString()}</span>
-              {s.location_name && <span className="inline-flex items-center gap-1"><MapPin size={14} /> {s.location_name}</span>}
+              {!isOnline && s.location_name && <span className="inline-flex items-center gap-1"><MapPin size={14} /> {s.location_name}</span>}
               <span>Type: {s.session_type}</span>
+              {isOnline && <span>Online check-in — no location needed</span>}
               {hasGeoConfigured && <span>GPS verification required (within {s.radius_meters}m)</span>}
             </div>
             {s.qr_expires_at && <p className="text-xs text-muted mt-2">QR expires: {new Date(s.qr_expires_at).toLocaleString()}</p>}
@@ -197,6 +219,16 @@ function AttendanceContent() {
               <div className="p-3 rounded-lg bg-black/5 dark:bg-surface/5 text-ink border border-border text-sm">
                 This session is not open for check-in.
               </div>
+            ) : isOnline ? (
+              <>
+                <div className="flex gap-2">
+                  <input className="input uppercase" placeholder="Attendance code" value={code[s.id] || ""} onChange={e => setCode({ ...code, [s.id]: e.target.value })} />
+                  <button className="btn-primary shrink-0" disabled={busy === s.id} onClick={() => checkIn(s.id, "online")}>
+                    {busy === s.id ? <><Loader2 size={16} className="animate-spin mr-2" />Checking in...</> : <><QrCode size={16} className="mr-2" />Check in online</>}
+                  </button>
+                </div>
+                <p className="text-xs text-muted">Enter the code shown by the host, or scan the session QR code. You can join from anywhere — your location is not requested.</p>
+              </>
             ) : (
               <>
                 <div className="flex flex-wrap gap-2">
@@ -235,7 +267,8 @@ function AttendanceContent() {
         </div>
       )}
 
-      {/* GPS status */}
+      {/* GPS status — physical sessions only; online sessions never need it */}
+      {(resolvedSession?.attendance_mode !== "online") && sessions.some((s) => s.attendance_mode !== "online") && (
       <div className="card-pad">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -255,6 +288,7 @@ function AttendanceContent() {
           </button>
         </div>
       </div>
+      )}
 
       {loading ? (
         <div className="card-pad text-muted">Loading...</div>

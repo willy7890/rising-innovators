@@ -56,6 +56,8 @@ def ensure_schema(db: Session) -> None:
         ("users", "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_number VARCHAR(30)", "ALTER TABLE users ADD COLUMN phone_number VARCHAR(30)"),
         ("users", "ALTER TABLE users ADD COLUMN IF NOT EXISTS department VARCHAR(120)", "ALTER TABLE users ADD COLUMN department VARCHAR(120)"),
         ("sessions", "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS qr_expires_at TIMESTAMPTZ", "ALTER TABLE sessions ADD COLUMN qr_expires_at TIMESTAMP"),
+        ("sessions", "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS attendance_mode VARCHAR(20) DEFAULT 'physical'", "ALTER TABLE sessions ADD COLUMN attendance_mode VARCHAR(20) DEFAULT 'physical'"),
+        ("sessions", "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS attendance_code_expires_at TIMESTAMPTZ", "ALTER TABLE sessions ADD COLUMN attendance_code_expires_at TIMESTAMP"),
         ("conversations", "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS group_avatar_url VARCHAR(500)", "ALTER TABLE conversations ADD COLUMN group_avatar_url VARCHAR(500)"),
         ("conversations", "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS description TEXT", "ALTER TABLE conversations ADD COLUMN description TEXT"),
         ("conversation_members", "ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE", "ALTER TABLE conversation_members ADD COLUMN is_admin BOOLEAN DEFAULT 0"),

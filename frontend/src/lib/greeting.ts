@@ -1,11 +1,10 @@
 /**
  * Dynamic, time-based greeting utilities (pure & unit-testable).
  *
- * Periods (by hour of day in the target timezone):
+ * Periods (by hour of day in the target timezone) — only three greetings:
  *   05:00–11:59  Good morning
  *   12:00–16:59  Good afternoon
- *   17:00–20:59  Good evening
- *   21:00–04:59  Good night
+ *   17:00–04:59  Good evening
  *
  * Timezone policy: an explicitly supplied timezone wins; otherwise the
  * visitor's own local timezone (from Intl) is used so the greeting reflects
@@ -16,7 +15,7 @@
 export const DEFAULT_TIME_ZONE = "Africa/Dar_es_Salaam";
 
 /** Local hours at which the greeting period changes. */
-export const GREETING_BOUNDARIES = [5, 12, 17, 21] as const;
+export const GREETING_BOUNDARIES = [5, 12, 17] as const;
 
 export type ZonedParts = {
   year: number;
@@ -32,13 +31,12 @@ function normalizeHour(hour: number): number {
   return h < 0 ? h + 24 : h;
 }
 
-/** Greeting label for an hour of day (0–23). */
+/** Greeting label for an hour of day (0–23). Only three periods exist. */
 export function greetingForHour(hour: number): string {
   const h = normalizeHour(hour);
   if (h >= 5 && h < 12) return "Good morning";
   if (h >= 12 && h < 17) return "Good afternoon";
-  if (h >= 17 && h < 21) return "Good evening";
-  return "Good night";
+  return "Good evening"; // 17:00–04:59
 }
 
 /** First (given) name from a full name, or null when missing/blank. */
@@ -142,8 +140,8 @@ export function zonedWallTimeToUtc(
 }
 
 /**
- * Milliseconds from `now` until the next greeting boundary (05:00, 12:00,
- * 17:00 or 21:00) in `timeZone`. Always > 0 (clamped to a small minimum so
+ * Milliseconds from `now` until the next greeting boundary (05:00, 12:00
+ * or 17:00) in `timeZone`. Always > 0 (clamped to a small minimum so
  * callers can schedule a single setTimeout that re-arms itself).
  */
 export function msUntilNextGreetingBoundary(now: Date, timeZone?: string | null): number {

@@ -12,7 +12,11 @@ class Session(Base, TimestampMixin, SoftDeleteMixin):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    session_type: Mapped[str] = mapped_column(String(50), default="workshop")  # workshop, meetup, training, etc.
+    session_type: Mapped[str] = mapped_column(String(50), default="workshop")  # category: workshop, meetup, training, etc.
+    # Attendance verification mode: "online" (QR/code only, no GPS) or
+    # "physical" (GPS geofence). Legacy rows default to "physical" via the
+    # migration/bootstrap, preserving the historical GPS workflow.
+    attendance_mode: Mapped[str] = mapped_column(String(20), default="physical", nullable=False)
     location_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -23,6 +27,7 @@ class Session(Base, TimestampMixin, SoftDeleteMixin):
     qr_token: Mapped[Optional[str]] = mapped_column(String(255), unique=True, nullable=True)
     qr_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     attendance_code: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    attendance_code_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)
 
     attendance_records: Mapped[list["AttendanceRecord"]] = relationship("AttendanceRecord", back_populates="session", cascade="all, delete-orphan")

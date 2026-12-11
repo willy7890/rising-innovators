@@ -10,7 +10,7 @@ import {
 /**
  * Personalized, time-based welcome heading for the main dashboard.
  *
- * The period (morning/afternoon/evening/night) is derived from the visitor's
+ * The period (morning/afternoon/evening) is derived from the visitor's
  * local timezone (Africa/Dar_es_Salaam fallback) via `lib/greeting`, and the
  * first name comes from the authenticated user's profile. A single timer is
  * armed for the exact moment the next period begins (re-armed after firing),

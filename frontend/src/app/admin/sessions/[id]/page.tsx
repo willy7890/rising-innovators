@@ -21,7 +21,16 @@ export default function AdminSessionAttendancePage() {
       setData(d);
     } catch (e: any) { setMsg({ type: "err", text: e.message }); }
   };
-  useEffect(() => { if (id) { load(); apiFetch<any[]>("/users").then(setUsers).catch(()=>{}); } }, [id]);
+  useEffect(() => {
+    if (!id) return;
+    load();
+    apiFetch<any[]>("/users").then(setUsers).catch(()=>{});
+    // Live view: refresh check-ins regularly so new arrivals appear
+    // without a manual reload (realtime socket events also push to staff).
+    const t = setInterval(() => { if (document.visibilityState === "visible") load(); }, 8000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
 
   const exportCsv = async () => {
     const token = getToken();
@@ -47,11 +56,29 @@ export default function AdminSessionAttendancePage() {
   const s = data?.session;
   const summary = data?.summary;
   const records = data?.records || [];
+  const notCheckedIn = data?.not_checked_in || [];
+  const isOnline = s?.attendance_mode === "online";
 
   return (
     <DashboardShell title={s ? `Attendance: ${s.title}` : "Session Attendance"}>
       <div className="space-y-6">
         {msg && <div className={`p-3 rounded-lg text-sm border ${msg.type === "ok" ? "bg-green-50 text-green-700 border-green-100" : "bg-red-50 text-red-700 border-red-100"}`}>{msg.text}</div>}
+
+        {s && (
+          <div className="card-pad flex flex-wrap items-center gap-3">
+            <span className={`badge ${isOnline ? "badge-blue" : "badge-gray"}`}>{isOnline ? "Online session" : "Physical session"}</span>
+            <span className={`badge ${s.is_open ? "badge-green" : "badge-gray"}`}>{s.is_open ? "Check-in open" : "Check-in closed"}</span>
+            {s.attendance_code && (
+              <span className="text-sm text-muted">
+                Attendance code: <span className="font-mono font-semibold text-ink">{s.attendance_code}</span>
+                {s.attendance_code_expires_at ? <> · expires {new Date(s.attendance_code_expires_at).toLocaleString()}</> : null}
+              </span>
+            )}
+            {!isOnline && s.latitude != null && (
+              <span className="text-sm text-muted">Venue radius: {s.radius_meters}m</span>
+            )}
+          </div>
+        )}
 
         {summary && (
           <div className="grid sm:grid-cols-2 xl:grid-cols-5 gap-4">
@@ -93,7 +120,9 @@ export default function AdminSessionAttendancePage() {
         <div className="card">
           <div className="p-5 border-b border-border">
             <h2 className="font-semibold text-ink">Attendance records</h2>
-            <p className="text-sm text-muted mt-1">Location is captured once at check-in and used for verification only.</p>
+            <p className="text-sm text-muted mt-1">{isOnline
+              ? "Online check-ins are recorded with the session QR/code — no location is collected."
+              : "Location is captured once at check-in and used for verification only."}</p>
           </div>
           <div className="table-wrap border-0 rounded-none">
             <table className="table">
@@ -122,6 +151,26 @@ export default function AdminSessionAttendancePage() {
             </table>
           </div>
         </div>
+
+        {notCheckedIn.length > 0 && (
+          <div className="card">
+            <div className="p-5 border-b border-border">
+              <h2 className="font-semibold text-ink">Not checked in ({notCheckedIn.length})</h2>
+              <p className="text-sm text-muted mt-1">Approved members with no attendance record for this session.</p>
+            </div>
+            <div className="divide-y divide-border">
+              {notCheckedIn.map((u: any) => (
+                <div key={u.user_id} className="px-5 py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-medium text-ink truncate">{u.user_name}</p>
+                    <p className="text-xs text-muted truncate">{u.user_email}</p>
+                  </div>
+                  <span className="badge badge-yellow shrink-0">Absent</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </DashboardShell>
   );

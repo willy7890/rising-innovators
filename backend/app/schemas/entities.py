@@ -8,6 +8,9 @@ class SessionCreate(BaseModel):
     title: str
     description: Optional[str] = None
     session_type: str = "workshop"
+    # "online" (QR/attendance-code only, no GPS) or "physical" (GPS geofence).
+    # Defaults to "physical" so existing clients keep the legacy workflow.
+    attendance_mode: str = "physical"
     location_name: Optional[str] = None
     latitude: Optional[float] = None
     longitude: Optional[float] = None
@@ -22,6 +25,7 @@ class SessionOut(BaseModel):
     title: str
     description: Optional[str] = None
     session_type: str
+    attendance_mode: str = "physical"
     location_name: Optional[str] = None
     latitude: Optional[float] = None
     longitude: Optional[float] = None
@@ -32,6 +36,7 @@ class SessionOut(BaseModel):
     qr_token: Optional[str] = None
     qr_expires_at: Optional[datetime] = None
     attendance_code: Optional[str] = None
+    attendance_code_expires_at: Optional[datetime] = None
     created_by: str
     created_at: datetime
 
@@ -142,6 +147,15 @@ class PermanentDeleteRequest(BaseModel):
     confirm_title: str
 
 
+class AssignmentFileOut(BaseModel):
+    id: str
+    file_name: str
+    file_type: Optional[str] = None
+    file_size: Optional[int] = None
+    is_image: bool = True
+    url: str
+
+
 class AssignmentOut(BaseModel):
     id: str
     title: str
@@ -164,6 +178,8 @@ class AssignmentOut(BaseModel):
     attachment_count: int = 0
     # Reviews/feedback recorded against this assignment's submissions.
     review_count: int = 0
+    # Admin assignment images (populated when requested)
+    files: List[AssignmentFileOut] = []
 
     class Config:
         from_attributes = True
