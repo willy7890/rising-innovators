@@ -135,13 +135,42 @@ def _assignment_file_out(f: AssignmentFile):
 
 
 def _assignment_out(a: Assignment, counts: Optional[dict] = None, include_files: bool = True) -> AssignmentOut:
-    out = AssignmentOut.model_validate(a)
+    # Prevent Pydantic from validating ORM files (missing computed url/is_image).
+    files_rel = []
+    try:
+        if "files" in getattr(a, "__dict__", {}):
+            files_rel = list(a.__dict__.get("files") or [])
+        elif hasattr(a, "files"):
+            # If not loaded in __dict__, try to read; may be a lazy load
+            files_rel = list(a.files)
+    except Exception:
+        files_rel = []
+    # Temporarily hide files from attribute access during validation
+    had_files = hasattr(a, "files")
+    old_files = None
+    if had_files:
+        try:
+            old_files = a.files
+            # Remove from dict to avoid validation issues
+            if "files" in a.__dict__:
+                del a.__dict__["files"]
+        except Exception:
+            pass
+    try:
+        out = AssignmentOut.model_validate(a)
+    finally:
+        # Restore
+        if had_files and old_files is not None:
+            try:
+                a.files = old_files
+            except Exception:
+                pass
     if counts:
         out.submission_count = counts.get("submission_count", 0)
         out.attachment_count = counts.get("attachment_count", 0)
         out.review_count = counts.get("review_count", 0)
-    if include_files and getattr(a, "files", None) is not None:
-        out.files = [_assignment_file_out(f) for f in sorted(a.files, key=lambda x: x.created_at)]
+    if include_files:
+        out.files = [_assignment_file_out(f) for f in sorted(files_rel, key=lambda x: getattr(x, "created_at", None) or datetime.min)]
     else:
         out.files = []
     return out
