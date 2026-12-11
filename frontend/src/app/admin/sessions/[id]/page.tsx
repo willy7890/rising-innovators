@@ -15,6 +15,10 @@ export default function AdminSessionAttendancePage() {
   const [manualStatus, setManualStatus] = useState("present");
   const [users, setUsers] = useState<any[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [memberSearch, setMemberSearch] = useState("");
+  const [quickSelected, setQuickSelected] = useState<Set<string>>(new Set());
+  const [assistReason, setAssistReason] = useState("");
+  const [quickBusy, setQuickBusy] = useState(false);
 
   const load = async () => {
     try {
@@ -48,10 +52,27 @@ export default function AdminSessionAttendancePage() {
     if (!manualUserId) return;
     setMsg(null);
     try {
-      await apiFetch(`/attendance/sessions/${id}/manual?user_id=${encodeURIComponent(manualUserId)}&status_val=${encodeURIComponent(manualStatus)}`, { method: "POST" });
-      setMsg({ type: "ok", text: "Attendance record updated (audited)." });
+      const res = await apiFetch<any>(`/attendance/sessions/${id}/manual?user_id=${encodeURIComponent(manualUserId)}&status_val=${encodeURIComponent(manualStatus)}`, { method: "POST" });
+      setMsg({ type: "ok", text: res.already_existed ? "Existing attendance updated (audited)." : "Attendance added (ADMIN_MANUAL, audited)." });
       load();
     } catch (e: any) { setMsg({ type: "err", text: e.message }); }
+  };
+
+  const quickAddBulk = async () => {
+    if (quickSelected.size === 0) { setMsg({ type: "err", text: "Select at least one member." }); return; }
+    setQuickBusy(true);
+    setMsg(null);
+    try {
+      const res = await apiFetch<any>(`/attendance/sessions/${id}/manual-bulk`, {
+        method: "POST",
+        body: JSON.stringify({ user_ids: Array.from(quickSelected), reason: assistReason.trim() || null, status: "present" }),
+      });
+      setMsg({ type: "ok", text: `Added ${res.added} member(s). Skipped ${res.skipped} (already recorded or not found).` });
+      setQuickSelected(new Set());
+      setAssistReason("");
+      load();
+    } catch (e: any) { setMsg({ type: "err", text: e.message }); }
+    finally { setQuickBusy(false); }
   };
 
   const deleteRecord = async (recordId: string) => {
@@ -131,9 +152,45 @@ export default function AdminSessionAttendancePage() {
           </div>
         )}
 
+        <div className="card-pad space-y-4">
+          <h3 className="font-semibold text-ink">Quick Attendance / Assist Member (ADMIN_MANUAL)</h3>
+          <p className="text-sm text-muted">Search members, select one or more, optionally add a reason (e.g. QR issue, network problem), then mark them present. Existing check-ins (QR/GPS) are never overwritten silently.</p>
+          <div className="grid md:grid-cols-2 gap-4">
+            <div>
+              <label className="label">Search members (name/email)</label>
+              <input className="input" value={memberSearch} onChange={e => setMemberSearch(e.target.value)} placeholder="Type to filter..." />
+              <div className="mt-2 max-h-48 overflow-y-auto border border-border rounded-lg p-2 space-y-1">
+                {users.filter((u: any) => {
+                  const q = memberSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (u.full_name || "").toLowerCase().includes(q) || (u.email || "").toLowerCase().includes(q);
+                }).slice(0, 50).map((u: any) => (
+                  <label key={u.id} className="flex items-center gap-2 text-sm cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 p-1 rounded">
+                    <input type="checkbox" checked={quickSelected.has(u.id)} onChange={() => {
+                      setQuickSelected((prev) => { const n = new Set(prev); if (n.has(u.id)) n.delete(u.id); else n.add(u.id); return n; });
+                    }} />
+                    <span className="truncate">{u.full_name} <span className="text-muted">({u.email})</span></span>
+                  </label>
+                ))}
+                {users.length === 0 && <p className="text-xs text-muted p-2">Loading members...</p>}
+              </div>
+              <p className="text-xs text-muted mt-1">{quickSelected.size} selected</p>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="label">Reason / note (optional)</label>
+                <input className="input" value={assistReason} onChange={e => setAssistReason(e.target.value)} placeholder="e.g. QR issue, network problem, assisted check-in" />
+              </div>
+              <button className="btn-primary w-full md:w-auto" onClick={quickAddBulk} disabled={quickBusy || quickSelected.size === 0}>
+                {quickBusy ? "Adding..." : `Mark ${quickSelected.size || ""} as Present (ADMIN_MANUAL)`}
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div className="card-pad flex flex-col md:flex-row gap-3 md:items-end">
           <div className="flex-1">
-            <label className="label">Manual correction (authorized admin action, audited)</label>
+            <label className="label">Manual correction (update existing record status/note)</label>
             <select className="input" value={manualUserId} onChange={e => setManualUserId(e.target.value)}>
               <option value="">Select member...</option>
               {users.map(u => <option key={u.id} value={u.id}>{u.full_name} ({u.email})</option>)}
@@ -185,10 +242,20 @@ export default function AdminSessionAttendancePage() {
                       </div>
                     </td>
                     <td><span className={`badge ${r.status === "present" ? "badge-green" : r.status === "late" ? "badge-yellow" : "badge-red"}`}>{r.status}</span></td>
-                    <td className="text-muted capitalize">{r.check_in_method}</td>
+                    <td className="text-muted capitalize">
+                      {r.check_in_method}
+                      {(r.added_by_admin || (r.check_in_method || "").toUpperCase() === "ADMIN_MANUAL") && (
+                        <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300">Added by Admin</span>
+                      )}
+                    </td>
                     <td className="text-muted">{r.check_in_time ? new Date(r.check_in_time).toLocaleString() : "—"}</td>
                     <td className="text-muted">{r.distance_meters != null ? `${Math.round(r.distance_meters)} m` : "—"}</td>
-                    <td className="text-muted text-xs max-w-xs truncate">{r.notes || "—"}</td>
+                    <td className="text-muted text-xs max-w-xs truncate" title={r.notes || ""}>
+                      {r.notes || "—"}
+                      {r.verified_by_name && (r.added_by_admin || (r.check_in_method || "").toUpperCase() === "ADMIN_MANUAL") && (
+                        <span className="block text-[10px] text-muted">by {r.verified_by_name}</span>
+                      )}
+                    </td>
                     <td><button className="btn-secondary text-xs text-red-600" onClick={() => deleteRecord(r.id)}>Delete</button></td>
                   </tr>
                 ))}

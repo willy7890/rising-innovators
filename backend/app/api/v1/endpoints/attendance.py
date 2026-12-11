@@ -364,9 +364,10 @@ async def check_in(session_id: str, payload: CheckInRequest, db: Session = Depen
             else:
                 raise HTTPException(status_code=400, detail="Location is required for this session. Please allow GPS permission and try again. If GPS is unavailable, ask an admin for the authorized attendance code.")
 
-    # Late detection (more than 10 minutes after start)
-    if now > start + timedelta(minutes=10):
-        status_val = "late"
+    # Mark as present if checked in within the allowed window.
+    # (Previous behavior marked late after 10 minutes past start; removed to
+    # avoid incorrectly flagging everyone as late when sessions run long.)
+    status_val = "present"
 
     record = AttendanceRecord(
         session_id=s.id,
@@ -424,6 +425,7 @@ def session_records(session_id: str, db: Session = Depends(get_db), current_user
     out = []
     for r in recs:
         u = db.query(User).filter(User.id == r.user_id).first()
+        admin_user = db.query(User).filter(User.id == r.verified_by).first() if r.verified_by else None
         out.append({
             "id": r.id,
             "session_id": r.session_id,
@@ -436,6 +438,8 @@ def session_records(session_id: str, db: Session = Depends(get_db), current_user
             "check_in_time": r.check_in_time,
             "distance_meters": r.distance_meters,
             "notes": r.notes,
+            "verified_by_name": admin_user.full_name if admin_user else None,
+            "added_by_admin": (r.check_in_method or "").upper() == "ADMIN_MANUAL" or bool(r.verified_by and (r.check_in_method or "").lower() == "manual"),
         })
     # dashboard summary
     total_members = db.query(User).filter(User.is_deleted == False, User.is_approved == True).count()  # noqa: E712
@@ -460,7 +464,8 @@ def my_attendance(db: Session = Depends(get_db), current_user: User = Depends(ge
 
 
 @router.post("/sessions/{session_id}/manual")
-def manual_attendance(session_id: str, user_id: str, status_val: str = "present", db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "COORDINATOR", "SUPER_ADMIN"))):
+def manual_attendance(session_id: str, user_id: str, status_val: str = "present", reason: Optional[str] = None, db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "COORDINATOR", "SUPER_ADMIN"))):
+    """Manual correction/add by admin. New adds use ADMIN_MANUAL method."""
     s = db.query(AttendanceSession).filter(AttendanceSession.id == session_id).first()
     if not s:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -470,18 +475,78 @@ def manual_attendance(session_id: str, user_id: str, status_val: str = "present"
     rec = db.query(AttendanceRecord).filter(AttendanceRecord.session_id == session_id, AttendanceRecord.user_id == user_id).first()
     if rec:
         before = rec.status
-        rec.status = status_val
+        rec.status = status_val if status_val in ("present", "late", "absent") else rec.status
         rec.verified_by = current_user.id
-        rec.notes = (rec.notes or "") + f" [Manual correction by admin: {before}->{status_val}]"
+        note_parts = []
+        if before != rec.status:
+            note_parts.append(f"status {before}->{rec.status}")
+        if reason and reason.strip():
+            note_parts.append(f"reason: {reason.strip()}")
+        if note_parts:
+            rec.notes = (rec.notes or "") + f" [Admin correction: {', '.join(note_parts)}]"
+        elif reason and reason.strip():
+            rec.notes = (rec.notes or "") + f" [Admin note: {reason.strip()}]"
+        audit(db, actor_id=current_user.id, action="attendance.manual_update", resource_type="attendance", resource_id=rec.id,
+              details=f"user={user_id},status={rec.status},reason={reason or ''}")
+        db.commit()
+        return {"message": "Attendance updated", "already_existed": True, "existing": {
+            "id": rec.id, "status": rec.status, "check_in_method": rec.check_in_method,
+            "check_in_time": rec.check_in_time.isoformat() if rec.check_in_time else None, "notes": rec.notes,
+        }}
     else:
-        rec = AttendanceRecord(session_id=session_id, user_id=user_id, status=status_val, check_in_method="manual",
+        notes = "Added by admin (ADMIN_MANUAL)"
+        if reason and reason.strip():
+            notes += f": {reason.strip()}"
+        rec = AttendanceRecord(session_id=session_id, user_id=user_id, status=status_val if status_val in ("present", "late", "absent") else "present",
+                               check_in_method="ADMIN_MANUAL",
                                check_in_time=datetime.now(timezone.utc), verified_by=current_user.id,
-                               notes=f"Manual record by admin: {status_val}")
+                               notes=notes)
         db.add(rec)
-    audit(db, actor_id=current_user.id, action="attendance.manual_update", resource_type="attendance", resource_id=rec.id,
-          details=f"user={user_id},status={status_val}")
+        audit(db, actor_id=current_user.id, action="attendance.manual_add", resource_type="attendance", resource_id=rec.id,
+              details=f"user={user_id},status={rec.status},reason={reason or ''}")
+        db.commit()
+        db.refresh(rec)
+        return {"message": "Attendance added", "already_existed": False, "record_id": rec.id}
+
+
+@router.post("/sessions/{session_id}/manual-bulk")
+def manual_attendance_bulk(session_id: str, payload: dict, db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "COORDINATOR", "SUPER_ADMIN"))):
+    """Bulk add/assist: add multiple users as present (ADMIN_MANUAL). Skips those who already have a record."""
+    s = db.query(AttendanceSession).filter(AttendanceSession.id == session_id).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Session not found")
+    user_ids = payload.get("user_ids") or []
+    if not isinstance(user_ids, list) or len(user_ids) == 0:
+        raise HTTPException(status_code=400, detail="user_ids (non-empty list) is required")
+    reason = (payload.get("reason") or "").strip() or None
+    status_val = payload.get("status") or "present"
+    if status_val not in ("present", "late", "absent"):
+        status_val = "present"
+    added = 0
+    skipped = 0
+    skipped_details = []
+    for uid in user_ids:
+        user = db.query(User).filter(User.id == uid).first()
+        if not user:
+            skipped += 1
+            skipped_details.append({"user_id": uid, "reason": "user_not_found"})
+            continue
+        rec = db.query(AttendanceRecord).filter(AttendanceRecord.session_id == session_id, AttendanceRecord.user_id == uid).first()
+        if rec:
+            skipped += 1
+            skipped_details.append({"user_id": uid, "reason": "already_recorded", "status": rec.status, "method": rec.check_in_method})
+            continue
+        notes = "Added by admin (ADMIN_MANUAL)"
+        if reason:
+            notes += f": {reason}"
+        rec = AttendanceRecord(session_id=session_id, user_id=uid, status=status_val, check_in_method="ADMIN_MANUAL",
+                               check_in_time=datetime.now(timezone.utc), verified_by=current_user.id, notes=notes)
+        db.add(rec)
+        audit(db, actor_id=current_user.id, action="attendance.manual_add", resource_type="attendance", resource_id=rec.id,
+              details=f"user={uid},status={status_val},reason={reason or ''},bulk=true")
+        added += 1
     db.commit()
-    return {"message": "Attendance updated"}
+    return {"message": f"Added {added} member(s)", "added": added, "skipped": skipped, "skipped_details": skipped_details}
 
 
 @router.get("/sessions/{session_id}/export")

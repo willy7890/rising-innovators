@@ -87,13 +87,13 @@ export function clearTokens() {
 async function fetchOrBackendDownError(input: string, init?: RequestInit): Promise<Response> {
   try {
     return await fetch(input, init);
-  } catch {
+  } catch (err: any) {
     const hint =
       process.env.NODE_ENV === "production"
-        ? "Check that NEXT_PUBLIC_API_URL on Vercel points at the deployed backend and that it is healthy."
+        ? "The server may be starting up (Render free tier can take up to 60 seconds on first request) or temporarily unavailable. Please wait a moment and retry. If this continues, verify NEXT_PUBLIC_API_URL is set to the correct backend URL in Vercel."
         : "Start the whole app with ./scripts/dev.sh from the project root " +
           "(or: cd backend && uvicorn app.main:app --reload --port 8000), then retry.";
-    throw new Error(`Cannot reach the backend server at ${API_ORIGIN}. ${hint}`);
+    throw new Error(`Unable to connect to the server (${API_ORIGIN}). ${hint}`);
   }
 }
 
