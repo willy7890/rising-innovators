@@ -7,7 +7,7 @@ Additive only:
   NULL = no code expiry recorded, legacy codes keep working).
 
 Revision ID: 0003_online_sessions
-Revises: 0002_cloud_storage_and_message_notifications
+Revises: 0002_cloud_storage
 """
 from typing import Sequence, Union
 
@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0003_online_sessions"
-down_revision: Union[str, None] = "0002_cloud_storage_and_message_notifications"
+down_revision: Union[str, None] = "0002_cloud_storage"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

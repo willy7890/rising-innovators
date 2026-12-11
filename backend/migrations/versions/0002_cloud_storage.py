@@ -8,7 +8,7 @@ Additive only:
   message popups to the right conversation and deduplicating per message.
 - messages gain a (conversation_id, created_at) index for unread queries.
 
-Revision ID: 0002_cloud_storage_and_message_notifications
+Revision ID: 0002_cloud_storage
 Revises: 0001_admin_assignment_management
 """
 from typing import Sequence, Union
@@ -16,7 +16,7 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0002_cloud_storage_and_message_notifications"
+revision: str = "0002_cloud_storage"
 down_revision: Union[str, None] = "0001_admin_assignment_management"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
