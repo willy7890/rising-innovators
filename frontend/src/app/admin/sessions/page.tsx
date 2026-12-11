@@ -16,28 +16,65 @@ export default function AdminSessionsPage() {
   });
   const isOnlineForm = form.attendance_mode === "online";
   const [qrSessionId, setQrSessionId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+
+  function toLocalInput(iso?: string | null) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
 
   const load = () => apiFetch<Session[]>("/attendance/sessions").then(setSessions).catch((e) => setMsg({ type: "err", text: e.message }));
   useEffect(() => { load(); }, []);
 
-  const create = async (e: React.FormEvent) => {
+  const submitForm = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg(null);
     try {
       const payload: any = {
         ...form,
-        // Online sessions never collect GPS: no venue coordinates or radius.
         radius_meters: isOnlineForm ? 100 : Number(form.radius_meters || 100),
         latitude: isOnlineForm ? null : (form.latitude ? Number(form.latitude) : null),
         longitude: isOnlineForm ? null : (form.longitude ? Number(form.longitude) : null),
         start_time: new Date(form.start_time).toISOString(),
         end_time: new Date(form.end_time).toISOString(),
       };
-      await apiFetch("/attendance/sessions", { method: "POST", body: JSON.stringify(payload) });
-      setMsg({ type: "ok", text: "Session created." });
+      if (editingId) {
+        await apiFetch(`/attendance/sessions/${editingId}`, { method: "PATCH", body: JSON.stringify(payload) });
+        setMsg({ type: "ok", text: "Session updated." });
+      } else {
+        await apiFetch("/attendance/sessions", { method: "POST", body: JSON.stringify(payload) });
+        setMsg({ type: "ok", text: "Session created." });
+      }
       setForm({ title: "", description: "", session_type: "workshop", attendance_mode: "physical", location_name: "", latitude: "", longitude: "", radius_meters: "100", start_time: "", end_time: "", attendance_code: "" });
+      setEditingId(null);
       load();
     } catch (e: any) { setMsg({ type: "err", text: e.message }); }
+  };
+
+  const startEdit = (s: Session) => {
+    setEditingId(s.id);
+    setForm({
+      title: s.title || "",
+      description: s.description || "",
+      session_type: s.session_type || "workshop",
+      attendance_mode: s.attendance_mode || "physical",
+      location_name: s.location_name || "",
+      latitude: s.latitude != null ? String(s.latitude) : "",
+      longitude: s.longitude != null ? String(s.longitude) : "",
+      radius_meters: String(s.radius_meters || 100),
+      start_time: toLocalInput(s.start_time),
+      end_time: toLocalInput(s.end_time),
+      attendance_code: s.attendance_code || "",
+    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setForm({ title: "", description: "", session_type: "workshop", attendance_mode: "physical", location_name: "", latitude: "", longitude: "", radius_meters: "100", start_time: "", end_time: "", attendance_code: "" });
   };
 
   const toggle = async (s: Session) => {
@@ -60,6 +97,16 @@ export default function AdminSessionsPage() {
   const disableCode = async (s: Session) => {
     try { await apiFetch(`/attendance/sessions/${s.id}/code/disable`, { method: "POST" }); setMsg({ type: "ok", text: "Attendance code revoked." }); load(); }
     catch (e: any) { setMsg({ type: "err", text: e.message }); }
+  };
+
+  const deleteSession = async (s: Session) => {
+    const ok = window.confirm(`Delete session "${s.title}"?\n\nThis will permanently delete the session and ALL its attendance records. This cannot be undone.`);
+    if (!ok) return;
+    try {
+      await apiFetch(`/attendance/sessions/${s.id}`, { method: "DELETE" });
+      setMsg({ type: "ok", text: "Session deleted (attendance records removed)." });
+      load();
+    } catch (e: any) { setMsg({ type: "err", text: e.message }); }
   };
 
   const exportCsv = async (id: string) => {
@@ -95,8 +142,8 @@ export default function AdminSessionsPage() {
       <div className="space-y-6">
         {msg && <div className={`p-3 rounded-lg text-sm border ${msg.type === "ok" ? "bg-green-50 text-green-700 border-green-100" : "bg-red-50 text-red-700 border-red-100"}`}>{msg.text}</div>}
 
-        <form onSubmit={create} className="card-pad space-y-4">
-          <h2 className="font-semibold text-ink">Create attendance session</h2>
+        <form onSubmit={submitForm} className="card-pad space-y-4">
+          <h2 className="font-semibold text-ink">{editingId ? "Edit attendance session" : "Create attendance session"}</h2>
           <div className="grid md:grid-cols-3 gap-4">
             <div><label className="label">Title</label><input className="input" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} required /></div>
             <div>
@@ -135,7 +182,10 @@ export default function AdminSessionsPage() {
           <div className="flex flex-wrap gap-3 items-end">
             <div className="flex-1 min-w-[220px]"><label className="label">{isOnlineForm ? "Attendance code (optional — auto-generated if blank)" : "Attendance code (optional fallback)"}</label><input className="input" value={form.attendance_code} onChange={e => setForm({ ...form, attendance_code: e.target.value })} placeholder="e.g. RI-2026" /></div>
           </div>
-          <button className="btn-primary" type="submit">Create session</button>
+          <div className="flex gap-2">
+            <button className="btn-primary" type="submit">{editingId ? "Save changes" : "Create session"}</button>
+            {editingId && <button type="button" className="btn-secondary" onClick={cancelEdit}>Cancel</button>}
+          </div>
         </form>
 
         <div className="card">
@@ -147,6 +197,14 @@ export default function AdminSessionsPage() {
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="font-medium text-ink">{s.title}</h3>
+                      {(() => {
+                        const now = new Date();
+                        const end = new Date(s.end_time);
+                        const start = new Date(s.start_time);
+                        if (end < now) return <span className="badge badge-gray">Completed</span>;
+                        if (start > now) return <span className="badge badge-yellow">Upcoming</span>;
+                        return <span className="badge badge-blue">In progress</span>;
+                      })()}
                       <span className={`badge ${s.is_open ? "badge-green" : "badge-gray"}`}>{s.is_open ? "Open" : "Closed"}</span>
                       <span className={`badge ${s.attendance_mode === "online" ? "badge-blue" : "badge-gray"}`}>{s.attendance_mode === "online" ? "Online" : "Physical"}</span>
                     </div>
@@ -164,8 +222,10 @@ export default function AdminSessionsPage() {
                     <button className="btn-secondary" onClick={() => disableQr(s)}>Disable QR</button>
                     {s.attendance_mode === "online" && <button className="btn-secondary" onClick={() => regenCode(s)}>Regenerate code</button>}
                     {s.attendance_mode === "online" && s.attendance_code && <button className="btn-secondary" onClick={() => disableCode(s)}>Revoke code</button>}
+                    <button className="btn-secondary" onClick={() => startEdit(s)}>Edit</button>
                     <button className="btn-secondary" onClick={() => exportCsv(s.id)}>Export CSV</button>
                     <a className="btn-secondary" href={`/admin/sessions/${s.id}`}>View attendance</a>
+                    <button className="btn-secondary text-red-600" onClick={() => deleteSession(s)}>Delete</button>
                   </div>
                 </div>
 

@@ -501,6 +501,94 @@ def export_attendance(session_id: str, db: Session = Depends(get_db), current_us
                              headers={"Content-Disposition": f"attachment; filename=attendance-{session_id}.csv"})
 
 
+@router.delete("/sessions/{session_id}")
+def delete_session(session_id: str, db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "COORDINATOR", "SUPER_ADMIN"))):
+    """Permanently delete a session and all its attendance records (cascade). Admin audited."""
+    s = db.query(AttendanceSession).filter(AttendanceSession.id == session_id).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Session not found")
+    rec_count = db.query(func.count(AttendanceRecord.id)).filter(AttendanceRecord.session_id == session_id).scalar() or 0
+    title = s.title
+    db.delete(s)
+    audit(db, actor_id=current_user.id, action="session.deleted", resource_type="session", resource_id=session_id,
+          details=f"title={title},attendance_records_deleted={rec_count}")
+    db.commit()
+    return {"message": "Session deleted", "deleted_attendance_records": rec_count}
+
+
+@router.post("/sessions/bulk-delete")
+def bulk_delete_sessions(payload: dict, db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "COORDINATOR", "SUPER_ADMIN"))):
+    ids = payload.get("ids") or []
+    if not isinstance(ids, list) or len(ids) == 0:
+        raise HTTPException(status_code=400, detail="ids (non-empty list) is required")
+    deleted = 0
+    total_recs = 0
+    for sid in ids:
+        s = db.query(AttendanceSession).filter(AttendanceSession.id == sid).first()
+        if not s:
+            continue
+        rec_count = db.query(func.count(AttendanceRecord.id)).filter(AttendanceRecord.session_id == sid).scalar() or 0
+        total_recs += rec_count
+        db.delete(s)
+        audit(db, actor_id=current_user.id, action="session.deleted", resource_type="session", resource_id=sid,
+              details=f"title={s.title},attendance_records_deleted={rec_count},bulk=true")
+        deleted += 1
+    db.commit()
+    return {"message": "Sessions deleted", "deleted_sessions": deleted, "deleted_attendance_records": total_recs}
+
+
+@router.delete("/records/{record_id}")
+def delete_attendance_record(record_id: str, db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "COORDINATOR", "SUPER_ADMIN"))):
+    rec = db.query(AttendanceRecord).filter(AttendanceRecord.id == record_id).first()
+    if not rec:
+        raise HTTPException(status_code=404, detail="Attendance record not found")
+    audit(db, actor_id=current_user.id, action="attendance.record_deleted", resource_type="attendance", resource_id=record_id,
+          details=f"session_id={rec.session_id},user_id={rec.user_id},status={rec.status}")
+    db.delete(rec)
+    db.commit()
+    return {"message": "Attendance record deleted"}
+
+
+@router.post("/records/bulk-delete")
+def bulk_delete_attendance_records(payload: dict, db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "COORDINATOR", "SUPER_ADMIN"))):
+    ids = payload.get("ids") or []
+    if not isinstance(ids, list) or len(ids) == 0:
+        raise HTTPException(status_code=400, detail="ids (non-empty list) is required")
+    deleted = 0
+    for rid in ids:
+        rec = db.query(AttendanceRecord).filter(AttendanceRecord.id == rid).first()
+        if not rec:
+            continue
+        audit(db, actor_id=current_user.id, action="attendance.record_deleted", resource_type="attendance", resource_id=rid,
+              details=f"session_id={rec.session_id},user_id={rec.user_id},status={rec.status},bulk=true")
+        db.delete(rec)
+        deleted += 1
+    db.commit()
+    return {"message": "Attendance records deleted", "deleted": deleted}
+
+
+@router.patch("/records/{record_id}")
+def update_attendance_record(record_id: str, payload: dict, db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "COORDINATOR", "SUPER_ADMIN"))):
+    rec = db.query(AttendanceRecord).filter(AttendanceRecord.id == record_id).first()
+    if not rec:
+        raise HTTPException(status_code=404, detail="Attendance record not found")
+    new_status = payload.get("status")
+    new_notes = payload.get("notes")
+    changes = []
+    if new_status is not None and new_status in ("present", "late", "absent"):
+        if rec.status != new_status:
+            changes.append(f"status:{rec.status}->{new_status}")
+            rec.status = new_status
+    if new_notes is not None:
+        rec.notes = str(new_notes)
+        changes.append("notes_updated")
+    rec.verified_by = current_user.id
+    audit(db, actor_id=current_user.id, action="attendance.record_updated", resource_type="attendance", resource_id=record_id,
+          details=f"session_id={rec.session_id},user_id={rec.user_id},changes={','.join(changes) if changes else 'none'}")
+    db.commit()
+    return {"message": "Attendance record updated"}
+
+
 @router.get("/stats/summary")
 def attendance_summary(db: Session = Depends(get_db), current_user: User = Depends(require_roles("ADMIN", "COORDINATOR", "SUPER_ADMIN"))):
     total_sessions = db.query(func.count(AttendanceSession.id)).filter(AttendanceSession.is_deleted == False).scalar()  # noqa: E712

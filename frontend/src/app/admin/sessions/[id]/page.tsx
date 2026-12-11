@@ -14,6 +14,7 @@ export default function AdminSessionAttendancePage() {
   const [manualUserId, setManualUserId] = useState("");
   const [manualStatus, setManualStatus] = useState("present");
   const [users, setUsers] = useState<any[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const load = async () => {
     try {
@@ -51,6 +52,39 @@ export default function AdminSessionAttendancePage() {
       setMsg({ type: "ok", text: "Attendance record updated (audited)." });
       load();
     } catch (e: any) { setMsg({ type: "err", text: e.message }); }
+  };
+
+  const deleteRecord = async (recordId: string) => {
+    if (!window.confirm("Delete this attendance record? This action is audited.")) return;
+    try {
+      await apiFetch(`/attendance/records/${recordId}`, { method: "DELETE" });
+      setMsg({ type: "ok", text: "Attendance record deleted." });
+      setSelected((prev) => { const n = new Set(prev); n.delete(recordId); return n; });
+      load();
+    } catch (e: any) { setMsg({ type: "err", text: e.message }); }
+  };
+
+  const bulkDeleteRecords = async () => {
+    if (selected.size === 0) return;
+    if (!window.confirm(`Delete ${selected.size} selected attendance record(s)? This is audited.`)) return;
+    try {
+      await apiFetch(`/attendance/records/bulk-delete`, { method: "POST", body: JSON.stringify({ ids: Array.from(selected) }) });
+      setMsg({ type: "ok", text: "Selected attendance records deleted." });
+      setSelected(new Set());
+      load();
+    } catch (e: any) { setMsg({ type: "err", text: e.message }); }
+  };
+
+  const toggleSelect = (rid: string) => {
+    setSelected((prev) => {
+      const n = new Set(prev);
+      if (n.has(rid)) n.delete(rid); else n.add(rid);
+      return n;
+    });
+  };
+  const toggleSelectAll = () => {
+    if (selected.size === records.length) setSelected(new Set());
+    else setSelected(new Set(records.map((r: any) => r.id)));
   };
 
   const s = data?.session;
@@ -118,18 +152,29 @@ export default function AdminSessionAttendancePage() {
         </div>
 
         <div className="card">
-          <div className="p-5 border-b border-border">
-            <h2 className="font-semibold text-ink">Attendance records</h2>
-            <p className="text-sm text-muted mt-1">{isOnline
-              ? "Online check-ins are recorded with the session QR/code — no location is collected."
-              : "Location is captured once at check-in and used for verification only."}</p>
+          <div className="p-5 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="font-semibold text-ink">Attendance records</h2>
+              <p className="text-sm text-muted mt-1">{isOnline
+                ? "Online check-ins are recorded with the session QR/code — no location is collected."
+                : "Location is captured once at check-in and used for verification only."}</p>
+            </div>
+            {records.length > 0 && (
+              <button className="btn-secondary text-xs" onClick={bulkDeleteRecords} disabled={selected.size === 0}>
+                Delete selected ({selected.size})
+              </button>
+            )}
           </div>
           <div className="table-wrap border-0 rounded-none">
             <table className="table">
-              <thead><tr><th>Member</th><th>Status</th><th>Method</th><th>Check-in time</th><th>Distance</th><th>Notes</th></tr></thead>
+              <thead><tr>
+                <th><input type="checkbox" checked={records.length > 0 && selected.size === records.length} onChange={toggleSelectAll} /></th>
+                <th>Member</th><th>Status</th><th>Method</th><th>Check-in time</th><th>Distance</th><th>Notes</th><th>Actions</th>
+              </tr></thead>
               <tbody>
                 {records.map((r: any) => (
                   <tr key={r.id}>
+                    <td><input type="checkbox" checked={selected.has(r.id)} onChange={() => toggleSelect(r.id)} /></td>
                     <td>
                       <div className="flex items-center gap-3">
                         <Avatar name={r.user_name} src={r.avatar_url} size={32} />
@@ -144,9 +189,10 @@ export default function AdminSessionAttendancePage() {
                     <td className="text-muted">{r.check_in_time ? new Date(r.check_in_time).toLocaleString() : "—"}</td>
                     <td className="text-muted">{r.distance_meters != null ? `${Math.round(r.distance_meters)} m` : "—"}</td>
                     <td className="text-muted text-xs max-w-xs truncate">{r.notes || "—"}</td>
+                    <td><button className="btn-secondary text-xs text-red-600" onClick={() => deleteRecord(r.id)}>Delete</button></td>
                   </tr>
                 ))}
-                {records.length === 0 && <tr><td colSpan={6} className="text-center text-muted py-8">No attendance records yet.</td></tr>}
+                {records.length === 0 && <tr><td colSpan={8} className="text-center text-muted py-8">No attendance records yet.</td></tr>}
               </tbody>
             </table>
           </div>
