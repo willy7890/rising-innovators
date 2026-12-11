@@ -135,40 +135,38 @@ def _assignment_file_out(f: AssignmentFile):
 
 
 def _assignment_out(a: Assignment, counts: Optional[dict] = None, include_files: bool = True) -> AssignmentOut:
-    # Prevent Pydantic from validating ORM files (missing computed url/is_image).
+    # Build from a plain dict so Pydantic never validates ORM files objects.
     files_rel = []
     try:
         if "files" in getattr(a, "__dict__", {}):
             files_rel = list(a.__dict__.get("files") or [])
         elif hasattr(a, "files"):
-            # If not loaded in __dict__, try to read; may be a lazy load
             files_rel = list(a.files)
     except Exception:
         files_rel = []
-    # Temporarily hide files from attribute access during validation
-    had_files = hasattr(a, "files")
-    old_files = None
-    if had_files:
-        try:
-            old_files = a.files
-            # Remove from dict to avoid validation issues
-            if "files" in a.__dict__:
-                del a.__dict__["files"]
-        except Exception:
-            pass
-    try:
-        out = AssignmentOut.model_validate(a)
-    finally:
-        # Restore
-        if had_files and old_files is not None:
-            try:
-                a.files = old_files
-            except Exception:
-                pass
-    if counts:
-        out.submission_count = counts.get("submission_count", 0)
-        out.attachment_count = counts.get("attachment_count", 0)
-        out.review_count = counts.get("review_count", 0)
+
+    payload = {
+        "id": a.id,
+        "title": a.title,
+        "description": a.description,
+        "instructions": a.instructions,
+        "category": a.category,
+        "attachment_url": a.attachment_url,
+        "due_date": a.due_date,
+        "max_score": a.max_score,
+        "priority": a.priority,
+        "status": a.status,
+        "target_type": a.target_type,
+        "target_id": a.target_id,
+        "created_by": a.created_by,
+        "created_at": a.created_at,
+        "updated_at": a.updated_at,
+        "submission_count": (counts or {}).get("submission_count", 0),
+        "attachment_count": (counts or {}).get("attachment_count", 0),
+        "review_count": (counts or {}).get("review_count", 0),
+        "files": [],
+    }
+    out = AssignmentOut.model_validate(payload)
     if include_files:
         out.files = [_assignment_file_out(f) for f in sorted(files_rel, key=lambda x: getattr(x, "created_at", None) or datetime.min)]
     else:

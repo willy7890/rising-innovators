@@ -80,4 +80,10 @@ def on_startup():
 def health():
     # storage_backend is safe to expose (no credentials) and lets deploys
     # verify cloud storage is actually active in production.
-    return {"status": "ok", "app": settings.APP_NAME, "storage_backend": settings.storage_backend_name}
+    cloud_configured = bool(settings.s3_bucket_name_resolved) if settings.storage_is_cloud else False
+    return {
+        "status": "ok",
+        "app": settings.APP_NAME,
+        "storage_backend": settings.storage_backend_name,
+        "storage_cloud_configured": cloud_configured,
+    }

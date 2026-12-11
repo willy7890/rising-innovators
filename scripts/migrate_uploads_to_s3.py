@@ -56,8 +56,8 @@ def main():
     if not settings.storage_is_cloud:
         print("STORAGE_BACKEND is not 's3' — set it (and S3_*) before migrating.")
         return 1
-    if not args.dry_run and not settings.S3_BUCKET:
-        print("S3_BUCKET is not configured.")
+    if not args.dry_run and not settings.s3_bucket_name_resolved:
+        print("S3_BUCKET/S3_BUCKET_NAME is not configured.")
         return 1
 
     db = SessionLocal()

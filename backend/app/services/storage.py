@@ -120,10 +120,10 @@ def _s3_key(folder: str, safe_name: str) -> str:
 def _get_s3_client():
     if _S3_CLIENT_OVERRIDE is not None:
         return _S3_CLIENT_OVERRIDE
-    if not settings.S3_BUCKET:
+    if not settings.s3_bucket_name_resolved:
         raise HTTPException(
             status_code=503,
-            detail="Cloud storage is not configured (S3_BUCKET is missing).",
+            detail="Cloud storage is not configured (set S3_BUCKET or S3_BUCKET_NAME).",
         )
     try:
         import boto3
@@ -145,7 +145,7 @@ def _get_s3_client():
 def _s3_put(key: str, content: bytes, content_type: str) -> None:
     client = _get_s3_client()
     client.put_object(
-        Bucket=settings.S3_BUCKET,
+        Bucket=settings.s3_bucket_name_resolved,
         Key=key,
         Body=content,
         ContentType=content_type or "application/octet-stream",
@@ -188,7 +188,7 @@ def read_stored_bytes(file_path: str | None) -> bytes | None:
     key = s3_key_for_ref(file_path)
     if key:
         try:
-            resp = _get_s3_client().get_object(Bucket=settings.S3_BUCKET, Key=key)
+            resp = _get_s3_client().get_object(Bucket=settings.s3_bucket_name_resolved, Key=key)
             return resp["Body"].read()
         except Exception:
             return None
@@ -212,7 +212,7 @@ def stream_stored(file_path: str | None, range_header: str | None = None):
     key = s3_key_for_ref(file_path)
     if key:
         try:
-            kwargs: dict = {"Bucket": settings.S3_BUCKET, "Key": key}
+            kwargs: dict = {"Bucket": settings.s3_bucket_name_resolved, "Key": key}
             if range_header:
                 kwargs["Range"] = range_header
             resp = _get_s3_client().get_object(**kwargs)
@@ -250,7 +250,7 @@ def stream_stored(file_path: str | None, range_header: str | None = None):
                 if start is not None and end is not None:
                     total = end + 1 if not end_s else None
                     if total is None:
-                        head = _get_s3_client().head_object(Bucket=settings.S3_BUCKET, Key=key)
+                        head = _get_s3_client().head_object(Bucket=settings.s3_bucket_name_resolved, Key=key)
                         total = head.get("ContentLength")
                     if total is not None:
                         content_range = f"bytes {start}-{end}/{total}"
@@ -278,7 +278,7 @@ def stored_exists(file_path: str | None) -> bool:
     key = s3_key_for_ref(file_path)
     if key:
         try:
-            _get_s3_client().head_object(Bucket=settings.S3_BUCKET, Key=key)
+            _get_s3_client().head_object(Bucket=settings.s3_bucket_name_resolved, Key=key)
             return True
         except Exception:
             return False
@@ -292,7 +292,7 @@ def delete_stored(file_path: str | None) -> None:
     key = s3_key_for_ref(file_path)
     if key:
         try:
-            _get_s3_client().delete_object(Bucket=settings.S3_BUCKET, Key=key)
+            _get_s3_client().delete_object(Bucket=settings.s3_bucket_name_resolved, Key=key)
         except Exception:
             pass
         return
@@ -404,7 +404,7 @@ def delete_local_upload(file_path: str | None) -> None:
         return
     if is_cloud_ref(file_path):
         try:
-            _get_s3_client().delete_object(Bucket=settings.S3_BUCKET, Key=s3_key_for_ref(file_path))
+            _get_s3_client().delete_object(Bucket=settings.s3_bucket_name_resolved, Key=s3_key_for_ref(file_path))
         except Exception:
             pass
         return

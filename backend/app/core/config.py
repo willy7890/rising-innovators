@@ -34,11 +34,17 @@ class Settings(BaseSettings):
     PRIVATE_STORAGE_PATH: str = "./private_uploads"
 
     S3_BUCKET: str = ""
-    S3_REGION: str = ""
+    S3_BUCKET_NAME: str = ""  # alias for S3_BUCKET (some deploys use this name)
+    S3_REGION: str = "auto"
     S3_ENDPOINT_URL: str = ""  # e.g. https://<account-id>.r2.cloudflarestorage.com for Cloudflare R2
     S3_ACCESS_KEY_ID: str = ""
     S3_SECRET_ACCESS_KEY: str = ""
     S3_PREFIX: str = ""  # optional key prefix inside the bucket, e.g. "rising-innovators/"
+    S3_PUBLIC_BASE_URL: str = ""  # optional public base URL (not required if using proxy endpoints)
+
+    @property
+    def s3_bucket_name_resolved(self) -> str:
+        return (self.S3_BUCKET or self.S3_BUCKET_NAME or "").strip()
 
     @property
     def storage_backend_name(self) -> str:
