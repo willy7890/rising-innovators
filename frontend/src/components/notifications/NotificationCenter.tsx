@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { apiFetch, API_ORIGIN, getToken } from "@/lib/api";
+import { apiFetch, API_ORIGIN, getToken, getRefreshToken, tryRefresh } from "@/lib/api";
 import type { Notification } from "@/lib/types";
 import { Bell, X, MessageSquare, Megaphone, BookOpen, CalendarCheck, FolderGit2, CheckCircle2, ClipboardCheck } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
@@ -91,7 +91,7 @@ export function NotificationCenter() {
       try { const p = await apiFetch<Prefs>("/notifications/preferences"); if (!cancelled) prefsRef.current = p; } catch {}
       refreshCounts();
       try {
-        const items = await apiFetch<Notification[]>("/notifications");
+        const items = await apiFetch<Notification[]>("/notifications/");
         items.filter(i => !i.is_read && i.id).forEach(i => seenRef.current.add(i.id!));
         // don't popup backlog on first load; popup only new arrivals afterwards via WS/poll diff
       } catch {}
@@ -104,7 +104,7 @@ export function NotificationCenter() {
   useEffect(() => {
     const t = setInterval(async () => {
       try {
-        const items = await apiFetch<Notification[]>("/notifications");
+        const items = await apiFetch<Notification[]>("/notifications/");
         refreshCounts();
         if (firstPoll.current) { firstPoll.current = false; return; }
         const fresh = items.filter(i => !i.is_read && i.id && !seenRef.current.has(i.id));
@@ -118,11 +118,23 @@ export function NotificationCenter() {
   useEffect(() => {
     let closed = false;
     let delay = 1000;
-    const connect = () => {
-      const token = getToken(); if (!token || closed) return;
-      const url = `${API_ORIGIN.replace(/^http/, "ws")}/api/v1/notifications/ws?token=${encodeURIComponent(token)}`;
+    const connect = async () => {
+      if (closed) return;
+      let token = getToken();
+      if (!token && getRefreshToken()) {
+        const ok = await tryRefresh();
+        token = ok ? getToken() : null;
+      }
+      if (!token) {
+        if (!closed) { retryRef.current = setTimeout(() => { void connect(); }, delay); delay = Math.min(delay * 2, 15000); }
+        return;
+      }
+      const url = `${API_ORIGIN.replace(/^http/, "ws")}/api/v1/notifications/ws`;
       const ws = new WebSocket(url); wsRef.current = ws;
-      ws.onopen = () => { delay = 1000; };
+      ws.onopen = () => {
+        delay = 1000;
+        try { ws.send(JSON.stringify({ type: "auth", token })); } catch {}
+      };
       ws.onmessage = (ev) => {
         try {
           const data = JSON.parse(ev.data);
@@ -133,12 +145,21 @@ export function NotificationCenter() {
           }
         } catch {}
       };
-      ws.onclose = () => { if (!closed) { retryRef.current = setTimeout(connect, delay); delay = Math.min(delay * 2, 15000); } };
+      ws.onclose = (ev) => {
+        if (closed) return;
+        const schedule = () => { retryRef.current = setTimeout(() => { void connect(); }, delay); delay = Math.min(delay * 2, 15000); };
+        // If auth failed, refresh token before reconnecting.
+        if (ev?.code === 1008 && getRefreshToken()) {
+          void tryRefresh().finally(schedule);
+          return;
+        }
+        schedule();
+      };
       ws.onerror = () => { try { ws.close(); } catch {} };
     };
-    connect();
+    void connect();
     return () => { closed = true; clearTimeout(retryRef.current); try { wsRef.current?.close(); } catch {} };
-  }, [showPopup]);
+  }, [showPopup, refreshCounts]);
 
   useEffect(() => { localStorage.setItem("notif_unread", String(unread)); window.dispatchEvent(new CustomEvent("notif-count", { detail: unread })); }, [unread]);
 

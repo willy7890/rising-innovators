@@ -584,23 +584,33 @@ async def forward_message(message_id: str, payload: ForwardRequest, db: Session 
     return out
 
 @router.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket, token: str = Query(...)):
-    payload = decode_token(token)
-    if not payload or payload.get("type") != "access": await websocket.close(code=1008); return
-    user_id = payload.get("sub")
-    if not user_id: await websocket.close(code=1008); return
-    # Authenticate against the DB too: a valid token for a deleted/inactive
-    # account must not open a socket.
-    from app.core.database import SessionLocal
-
-    _db = SessionLocal()
-    try:
-        _u = _db.query(User).filter(User.id == user_id).first()
-        if not _u or not _u.is_active or getattr(_u, "is_deleted", False):
-            await websocket.close(code=1008); return
-    finally:
-        _db.close()
-    await chat_manager.connect(user_id, websocket)
+async def websocket_endpoint(websocket: WebSocket, token: str | None = Query(None)):
+    # Accept first so auth failures close cleanly (1008) instead of a 403 handshake.
+    # Token may be supplied via query param (legacy) or an initial auth message.
+    await websocket.accept()
+    auth_token = token
+    if not auth_token:
+        try:
+            import asyncio
+            first = await asyncio.wait_for(websocket.receive_text(), timeout=10)
+            obj = json.loads(first)
+            if isinstance(obj, dict) and obj.get("type") == "auth":
+                auth_token = obj.get("token")
+        except Exception:
+            try:
+                await websocket.close(code=1008)
+            except Exception:
+                pass
+            return
+    from app.services.realtime import ws_auth_user_id
+    user_id = ws_auth_user_id(auth_token)
+    if not user_id:
+        try:
+            await websocket.close(code=1008)
+        except Exception:
+            pass
+        return
+    chat_manager.active.setdefault(user_id, set()).add(websocket)
     # Sync current unread state immediately on (re)connect.
     await _push_unread(user_id)
     try:
@@ -608,9 +618,11 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(...)):
             data = await websocket.receive_text()
             try:
                 obj = json.loads(data)
-                if obj.get("type") == "ping": await websocket.send_json({"type": "pong"})
+                if obj.get("type") == "ping":
+                    await websocket.send_json({"type": "pong"})
                 elif obj.get("type") == "typing":
-                    cid = obj.get("conversation_id"); is_typing = bool(obj.get("typing", True))
+                    cid = obj.get("conversation_id")
+                    is_typing = bool(obj.get("typing", True))
                     if cid:
                         from app.core.database import SessionLocal
                         db = SessionLocal()
@@ -618,7 +630,8 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(...)):
                             conv = db.query(Conversation).filter(Conversation.id == cid).first()
                             # Only conversation members may signal typing in it.
                             member_ids = [m.user_id for m in conv.members if m.user_id != user_id] if conv and any(m.user_id == user_id for m in conv.members) else []
-                        finally: db.close()
+                        finally:
+                            db.close()
                         for uid in member_ids:
                             await chat_manager.send_to_user(uid, {"type": "typing", "conversation_id": cid, "user_id": user_id, "typing": is_typing})
             except Exception:

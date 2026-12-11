@@ -32,3 +32,31 @@ class ConnectionManager:
 
 notification_manager = ConnectionManager()
 chat_manager = ConnectionManager()
+
+
+def ws_auth_user_id(token: str | None) -> str | None:
+    """Validate a websocket access token and return the active user id, or None.
+
+    Pure validation (no websocket accept/close side effects) so callers can
+    control the handshake. Never logs the token.
+    """
+    from app.core.security import decode_token
+    from app.core.database import SessionLocal
+    from app.models.user import User
+
+    if not token:
+        return None
+    payload = decode_token(token)
+    if not payload or payload.get("type") != "access":
+        return None
+    user_id = payload.get("sub")
+    if not user_id:
+        return None
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.id == user_id).first()
+        if not user or not user.is_active or getattr(user, "is_deleted", False):
+            return None
+        return user_id
+    finally:
+        db.close()

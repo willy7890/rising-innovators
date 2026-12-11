@@ -315,7 +315,8 @@ def _invite_out(inv: MemberInvitation, include_link: bool = False):
         "accepted_at": inv.accepted_at,
     }
     if include_link:
-        out["invite_link"] = f"{settings.FRONTEND_URL}/accept-invitation?token={inv.token}"
+        frontend_url = (settings.FRONTEND_URL or "http://localhost:3000").rstrip("/")
+        out["invite_link"] = f"{frontend_url}/accept-invitation?token={inv.token}"
     return out
 
 
@@ -392,7 +393,8 @@ def create_member_invitation(payload: InviteMemberRequest, db: Session = Depends
         db.add(Profile(user_id=user.id))
         db.add(UserRole(user_id=user.id, role_id=role.id))
 
-    invite_link = f"{settings.FRONTEND_URL}/accept-invitation?token={token}"
+    frontend_url = (settings.FRONTEND_URL or "http://localhost:3000").rstrip("/")
+    invite_link = f"{frontend_url}/accept-invitation?token={token}"
     print(f"[DEV] Member invitation link for {email}: {invite_link}")
     audit(db, actor_id=current_user.id, action="member.invited", resource_type="member_invitation", resource_id=inv.id, details=f"email={email}")
     db.commit()
@@ -420,7 +422,8 @@ def resend_member_invitation(invitation_id: str, db: Session = Depends(get_db), 
     inv.status = "pending"
     inv.expires_at = datetime.now(timezone.utc) + timedelta(days=7)
     inv.revoked_at = None
-    invite_link = f"{settings.FRONTEND_URL}/accept-invitation?token={inv.token}"
+    frontend_url = (settings.FRONTEND_URL or "http://localhost:3000").rstrip("/")
+    invite_link = f"{frontend_url}/accept-invitation?token={inv.token}"
     print(f"[DEV] Resent invitation link for {inv.email}: {invite_link}")
     audit(db, actor_id=current_user.id, action="member.invitation_resent", resource_type="member_invitation", resource_id=inv.id)
     db.commit()

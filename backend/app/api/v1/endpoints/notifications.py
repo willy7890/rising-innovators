@@ -40,6 +40,7 @@ def _notification_out(db, n: Notification) -> NotificationOut:
     return out
 
 
+@router.get("", response_model=List[NotificationOut], include_in_schema=False)
 @router.get("/", response_model=List[NotificationOut])
 def list_notifications(db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
     items = db.query(Notification).filter(Notification.user_id == current_user.id).order_by(Notification.created_at.desc()).limit(200).all()
@@ -123,24 +124,38 @@ def delete_notification(notification_id: str, db: Session = Depends(get_db), cur
     return {"message": "ok"}
 
 @router.websocket("/ws")
-async def notifications_ws(websocket: WebSocket, token: str = Query(...)):
-    payload = decode_token(token)
-    if not payload or payload.get("type") != "access": await websocket.close(code=1008); return
-    user_id = payload.get("sub")
-    if not user_id: await websocket.close(code=1008); return
-    from app.core.database import SessionLocal
-
-    _db = SessionLocal()
-    try:
-        _u = _db.query(User).filter(User.id == user_id).first()
-        if not _u or not _u.is_active or getattr(_u, "is_deleted", False):
-            await websocket.close(code=1008); return
-    finally:
-        _db.close()
-    await notification_manager.connect(user_id, websocket)
+async def notifications_ws(websocket: WebSocket, token: str | None = Query(None)):
+    # Accept first so auth failures produce a clean websocket close (1008) instead
+    # of an HTTP 403 handshake rejection. Token is accepted via query param
+    # (legacy) or via an initial auth message (preferred, keeps token out of URLs/logs).
+    await websocket.accept()
+    auth_token = token
+    if not auth_token:
+        try:
+            import asyncio
+            first = await asyncio.wait_for(websocket.receive_text(), timeout=10)
+            obj = json.loads(first)
+            if isinstance(obj, dict) and obj.get("type") == "auth":
+                auth_token = obj.get("token")
+        except Exception:
+            try:
+                await websocket.close(code=1008)
+            except Exception:
+                pass
+            return
+    from app.services.realtime import ws_auth_user_id
+    user_id = ws_auth_user_id(auth_token)
+    if not user_id:
+        try:
+            await websocket.close(code=1008)
+        except Exception:
+            pass
+        return
+    notification_manager.active.setdefault(user_id, set()).add(websocket)
     # Immediate unread sync so badges are correct right after (re)connect.
     try:
         from app.api.v1.endpoints.messages import _unread_summary
+        from app.core.database import SessionLocal
 
         _db = SessionLocal()
         try:
@@ -156,7 +171,15 @@ async def notifications_ws(websocket: WebSocket, token: str = Query(...)):
     try:
         while True:
             data = await websocket.receive_text()
-            if data == "ping": await websocket.send_text("pong")
+            if data == "ping":
+                await websocket.send_text("pong")
+            else:
+                try:
+                    obj = json.loads(data)
+                    if isinstance(obj, dict) and obj.get("type") == "ping":
+                        await websocket.send_json({"type": "pong"})
+                except Exception:
+                    pass
     except WebSocketDisconnect:
         notification_manager.disconnect(user_id, websocket)
     except Exception:

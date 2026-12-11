@@ -22,7 +22,7 @@ export default function NotificationsPage() {
   const [annMsg, setAnnMsg] = useState<string|null>(null);
   const [msgUnread, setMsgUnread] = useState<UnreadSummary>({ total_unread: 0, conversations: [] });
 
-  const load = async () => { setLoading(true); try { setItems(await apiFetch<Notification[]>("/notifications")); } finally { setLoading(false); } };
+  const load = async () => { setLoading(true); try { setItems(await apiFetch<Notification[]>("/notifications/")); } finally { setLoading(false); } };
   useEffect(() => { apiFetch<UnreadSummary>("/messages/unread-summary").then(setMsgUnread).catch(()=>{}); }, []);
   useEffect(() => { load(); apiFetch<Prefs>("/notifications/preferences").then(setPrefs).catch(()=>{}); }, []);
   const patchPrefs = async (patch: Partial<Prefs>) => { setPrefs(p=>({ ...p, ...patch })); try { const r = await apiFetch<Prefs>("/notifications/preferences", { method:"PATCH", body: JSON.stringify(patch) }); setPrefs(r); } catch {} };

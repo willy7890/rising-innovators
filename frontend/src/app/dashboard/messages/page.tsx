@@ -2,7 +2,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { DashboardShell } from "@/components/layout/DashboardShell";
-import { apiFetch, API_BASE, API_ORIGIN, getToken } from "@/lib/api";
+import { apiFetch, API_BASE, API_ORIGIN, getToken, getRefreshToken, tryRefresh } from "@/lib/api";
 import type { Conversation, Message, User } from "@/lib/types";
 import { useAuth } from "@/context/AuthContext";
 import { Avatar } from "@/components/ui/Avatar";
@@ -208,18 +208,27 @@ function MessagesContent() {
   // (exponential backoff) and a resync on every (re)connect. If the socket
   // is down, the polling fallback below keeps conversations/messages fresh.
   useEffect(() => {
-    if (!getToken()) return;
+    if (!getToken() && !getRefreshToken()) return;
     let closed = false;
     let retry: ReturnType<typeof setTimeout> | null = null;
     let delay = 1000;
-    const connect = () => {
+    const connect = async () => {
       if (closed) return;
       // Fresh token per attempt: near-expiry tokens must not wedge reconnection.
-      const token = getToken(); if (!token) { retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 15000); return; }
-      const ws = new WebSocket(`${API_ORIGIN.replace(/^http/,"ws")}/api/v1/messages/ws?token=${encodeURIComponent(token)}`);
+      let token = getToken();
+      if (!token && getRefreshToken()) {
+        const ok = await tryRefresh();
+        token = ok ? getToken() : null;
+      }
+      if (!token) {
+        if (!closed) { retry = setTimeout(() => { void connect(); }, delay); delay = Math.min(delay * 2, 15000); }
+        return;
+      }
+      const ws = new WebSocket(`${API_ORIGIN.replace(/^http/, "ws")}/api/v1/messages/ws`);
       wsRef.current = ws;
       ws.onopen = () => {
         delay = 1000;
+        try { ws.send(JSON.stringify({ type: "auth", token })); } catch {}
         loadConversations();
         if (selectedIdRef.current) {
           const cid = selectedIdRef.current;
@@ -257,14 +266,18 @@ function MessagesContent() {
           }
         } catch {}
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (closed) return;
-        retry = setTimeout(connect, delay);
-        delay = Math.min(delay * 2, 15000);
+        const schedule = () => { retry = setTimeout(() => { void connect(); }, delay); delay = Math.min(delay * 2, 15000); };
+        if (ev?.code === 1008 && getRefreshToken()) {
+          void tryRefresh().finally(schedule);
+          return;
+        }
+        schedule();
       };
       ws.onerror = () => { try { ws.close(); } catch {} };
     };
-    connect();
+    void connect();
     return () => { closed = true; if (retry) clearTimeout(retry); try { wsRef.current?.close(); } catch {} };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadConversations]);

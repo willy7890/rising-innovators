@@ -172,7 +172,10 @@ class AcceptInvitationRequest(BaseModel):
 
 @router.post("/accept-invitation")
 def accept_invitation(payload: AcceptInvitationRequest, db: Session = Depends(get_db)):
-    inv = db.query(MemberInvitation).filter(MemberInvitation.token == payload.token).first()
+    token = (payload.token or "").strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="Invalid or expired invitation link")
+    inv = db.query(MemberInvitation).filter(MemberInvitation.token == token).first()
     if not inv:
         raise HTTPException(status_code=400, detail="Invalid or expired invitation link")
     now = datetime.now(timezone.utc)

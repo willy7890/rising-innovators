@@ -2,6 +2,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import os
+import logging
+import re
 
 from app.core.config import settings
 from app.core.database import SessionLocal, engine, Base
@@ -10,6 +12,25 @@ from app.api.v1.router import api_router
 
 # Import models so they are registered with Base.metadata
 from app import models  # noqa: F401
+
+
+class _RedactSensitiveQueryFilter(logging.Filter):
+    """Redact tokens/secrets from access logs (e.g. websocket ?token=...)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+            if "token=" in msg.lower() or "authorization" in msg.lower():
+                redacted = re.sub(r'((?:token|access_token|refresh_token)=)[^&\s]+', r'\1[REDACTED]', msg, flags=re.IGNORECASE)
+                redacted = re.sub(r'(Authorization[:=]\s*Bearer\s+)[^\s"\']+', r'\1[REDACTED]', redacted, flags=re.IGNORECASE)
+                record.msg = redacted
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactSensitiveQueryFilter())
 
 app = FastAPI(
     title=settings.APP_NAME,

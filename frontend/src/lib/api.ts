@@ -97,6 +97,12 @@ async function fetchOrBackendDownError(input: string, init?: RequestInit): Promi
   }
 }
 
+function shouldRedirectToLoginOnAuthFailure(): boolean {
+  if (typeof window === "undefined") return false;
+  const p = window.location.pathname;
+  return !["/login", "/register", "/forgot-password", "/reset-password", "/verify-email", "/accept-invitation", "/about", "/"].includes(p);
+}
+
 export async function apiFetch<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = {
@@ -115,6 +121,17 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
       const token2 = getToken();
       if (token2) headers["Authorization"] = `Bearer ${token2}`;
       res = await fetchOrBackendDownError(`${API_BASE}${path}`, { ...options, headers });
+    } else if (!getRefreshToken()) {
+      // Refresh token was rejected/cleared; force re-auth.
+      if (shouldRedirectToLoginOnAuthFailure()) {
+        window.location.href = "/login";
+      }
+    }
+  } else if (res.status === 401 && !getRefreshToken() && token) {
+    // Had an access token but no refresh token; session cannot be recovered.
+    clearTokens();
+    if (shouldRedirectToLoginOnAuthFailure()) {
+      window.location.href = "/login";
     }
   }
 
@@ -124,9 +141,11 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
       const data = await res.json();
       detail = data.detail || data.message || JSON.stringify(data);
     } catch {
-      detail = res.statusText;
+      detail = res.statusText || `Request failed (${res.status})`;
     }
-    throw new Error(detail);
+    const err = new Error(detail) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
 
   if (res.status === 204) return undefined as T;
@@ -135,7 +154,9 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
   return JSON.parse(text);
 }
 
-async function tryRefresh(): Promise<boolean> {
+let refreshPromise: Promise<boolean> | null = null;
+
+async function doRefresh(): Promise<boolean> {
   const refresh = getRefreshToken();
   if (!refresh) return false;
   try {
@@ -145,17 +166,33 @@ async function tryRefresh(): Promise<boolean> {
       body: JSON.stringify({ refresh_token: refresh }),
     });
     if (!res.ok) {
-      clearTokens();
+      // Only clear tokens when the server explicitly rejects the refresh token.
+      // Transient 5xx/network issues should not log the user out.
+      if ([400, 401, 403].includes(res.status)) {
+        clearTokens();
+      }
       return false;
     }
     const data = await res.json();
+    if (!data?.access_token || !data?.refresh_token) {
+      return false;
+    }
     // Keep refreshed tokens in the same storage the refresh token came from.
     setTokens(data.access_token, data.refresh_token, !!localStorage.getItem(REFRESH_KEY));
     return true;
   } catch {
-    clearTokens();
+    // Network/transient error: keep tokens so a later attempt can succeed.
     return false;
   }
+}
+
+export async function tryRefresh(): Promise<boolean> {
+  if (!refreshPromise) {
+    refreshPromise = doRefresh().finally(() => {
+      refreshPromise = null;
+    });
+  }
+  return refreshPromise;
 }
 
 export function fileUrl(path?: string | null) {
@@ -182,6 +219,15 @@ export async function apiBlob(path: string): Promise<Blob> {
       const token2 = getToken();
       if (token2) headers["Authorization"] = `Bearer ${token2}`;
       res = await fetchOrBackendDownError(`${API_BASE}${path}`, { headers });
+    } else if (!getRefreshToken()) {
+      if (shouldRedirectToLoginOnAuthFailure()) {
+        window.location.href = "/login";
+      }
+    }
+  } else if (res.status === 401 && !getRefreshToken() && token) {
+    clearTokens();
+    if (shouldRedirectToLoginOnAuthFailure()) {
+      window.location.href = "/login";
     }
   }
   if (!res.ok) {

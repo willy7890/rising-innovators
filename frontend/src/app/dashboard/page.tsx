@@ -28,7 +28,7 @@ export default function DashboardPage() {
     apiFetch("/assignments/submissions/my").then(setMySubs).catch(() => {});
     apiFetch("/assignments").then((d) => setAssignments(d.slice(0, 5))).catch(() => {});
     apiFetch<any[]>("/attendance/sessions").then((d) => setSessions(d.filter((s:any)=>s.is_open || new Date(s.start_time) > new Date()).slice(0,5))).catch(() => {});
-    apiFetch<any[]>("/notifications").then((d) => setNotifs(d.slice(0,5))).catch(() => {});
+    apiFetch<any[]>("/notifications/").then((d) => setNotifs(d.slice(0,5))).catch(() => {});
   }, [isAdmin]);
 
   const statCards = isAdmin && stats ? [
