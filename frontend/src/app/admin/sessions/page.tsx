@@ -17,6 +17,7 @@ export default function AdminSessionsPage() {
   const isOnlineForm = form.attendance_mode === "online";
   const [qrSessionId, setQrSessionId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [selectedSessions, setSelectedSessions] = useState<Set<string>>(new Set());
 
   function toLocalInput(iso?: string | null) {
     if (!iso) return "";
@@ -105,6 +106,26 @@ export default function AdminSessionsPage() {
     try {
       await apiFetch(`/attendance/sessions/${s.id}`, { method: "DELETE" });
       setMsg({ type: "ok", text: "Session deleted (attendance records removed)." });
+      setSelectedSessions((prev) => { const n = new Set(prev); n.delete(s.id); return n; });
+      load();
+    } catch (e: any) { setMsg({ type: "err", text: e.message }); }
+  };
+
+  const toggleSelectSession = (id: string) => {
+    setSelectedSessions((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  };
+  const toggleSelectAllSessions = () => {
+    if (selectedSessions.size === sessions.length) setSelectedSessions(new Set());
+    else setSelectedSessions(new Set(sessions.map((s) => s.id)));
+  };
+  const bulkDeleteSessions = async () => {
+    if (selectedSessions.size === 0) return;
+    const ok = window.confirm(`Delete ${selectedSessions.size} selected session(s)?\n\nThis will permanently delete each session and ALL its attendance records. This cannot be undone.`);
+    if (!ok) return;
+    try {
+      const res = await apiFetch<{ deleted_sessions: number; deleted_attendance_records: number }>("/attendance/sessions/bulk-delete", { method: "POST", body: JSON.stringify({ ids: Array.from(selectedSessions) }) });
+      setMsg({ type: "ok", text: `Deleted ${res.deleted_sessions} session(s) and ${res.deleted_attendance_records} attendance record(s).` });
+      setSelectedSessions(new Set());
       load();
     } catch (e: any) { setMsg({ type: "err", text: e.message }); }
   };
@@ -189,12 +210,27 @@ export default function AdminSessionsPage() {
         </form>
 
         <div className="card">
-          <div className="p-5 border-b border-border"><h2 className="font-semibold text-ink">Sessions</h2></div>
+          <div className="p-5 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              {sessions.length > 0 && (
+                <label className="inline-flex items-center gap-2 text-sm text-muted">
+                  <input type="checkbox" checked={sessions.length > 0 && selectedSessions.size === sessions.length} onChange={toggleSelectAllSessions} />
+                  Select all
+                </label>
+              )}
+              <h2 className="font-semibold text-ink">Sessions</h2>
+            </div>
+            {selectedSessions.size > 0 && (
+              <button className="btn-secondary text-xs text-red-600" onClick={bulkDeleteSessions}>Delete selected ({selectedSessions.size})</button>
+            )}
+          </div>
           <div className="divide-y divide-border">
             {sessions.length === 0 ? <div className="p-6 text-sm text-muted">No sessions yet.</div> : sessions.map((s) => (
               <div key={s.id} className="p-5 space-y-4">
                 <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                  <div>
+                  <div className="flex items-start gap-3">
+                    <input type="checkbox" className="mt-1" checked={selectedSessions.has(s.id)} onChange={() => toggleSelectSession(s.id)} />
+                    <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="font-medium text-ink">{s.title}</h3>
                       {(() => {
@@ -215,7 +251,8 @@ export default function AdminSessionsPage() {
                       {s.attendance_mode !== "online" && s.latitude != null && <p>Venue: {s.latitude}, {s.longitude} (radius {s.radius_meters}m)</p>}
                       {s.qr_expires_at && <p>QR expires: {new Date(s.qr_expires_at).toLocaleString()}</p>}
                     </div>
-                  </div>
+                      </div>
+                    </div>
                   <div className="flex flex-wrap gap-2 shrink-0">
                     <button className="btn-secondary" onClick={() => toggle(s)}>{s.is_open ? "Close" : "Open"}</button>
                     <button className="btn-secondary" onClick={() => regenQr(s)}>Generate/Regenerate QR</button>
